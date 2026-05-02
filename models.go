@@ -1,6 +1,6 @@
-// Package main implements TaskFlow, a personal task management tool.
-// This file defines the core data models, state machines, validation logic,
-// error types, and utility functions used throughout the application.
+// Package main 实现 TaskFlow 个人事项管理工具。
+// 本文件定义核心数据模型、状态机、校验逻辑、
+// 错误类型和应用中使用的工具函数。
 package main
 
 import (
@@ -10,105 +10,105 @@ import (
 	"time"
 )
 
-// ErrorCode represents a structured application error code.
-// It mirrors HTTP status code semantics for API responses.
+// ErrorCode 表示结构化的应用错误码。
+// 其语义与 HTTP 状态码一致，用于 API 响应。
 type ErrorCode int
 
-// Application error codes used in API responses and CLI error handling.
+// 应用错误码，用于 API 响应和 CLI 错误处理。
 const (
-	// ErrValidation (400) indicates invalid input parameters.
+	// ErrValidation (400) 表示输入参数无效。
 	ErrValidation ErrorCode = 400
 
-	// ErrNotFound (404) indicates the requested resource does not exist or is deleted.
+	// ErrNotFound (404) 表示请求的资源不存在或已被删除。
 	ErrNotFound ErrorCode = 404
 
-	// ErrConflict (409) indicates a state conflict (e.g. invalid transition, duplicate name).
+	// ErrConflict (409) 表示状态冲突（如无效转换、重复名称）。
 	ErrConflict ErrorCode = 409
 
-	// ErrInternal (500) indicates an unexpected server-side error.
+	// ErrInternal (500) 表示意外的服务端错误。
 	ErrInternal ErrorCode = 500
 
-	// ErrUnavailable (503) indicates the daemon is not running.
+	// ErrUnavailable (503) 表示守护进程未运行。
 	ErrUnavailable ErrorCode = 503
 )
 
-// AppError is a structured error with a machine-readable code and human-readable message.
-// It implements the error interface and is used for all business logic errors.
+// AppError 是带有机器可读代码和人类可读消息的结构化错误。
+// 实现 error 接口，用于所有业务逻辑错误。
 type AppError struct {
 	Code    ErrorCode `json:"code"`
 	Message string    `json:"message"`
 }
 
-// Error returns the error message string, implementing the error interface.
+// Error 返回错误消息字符串，实现 error 接口。
 func (e *AppError) Error() string { return e.Message }
 
-// NewAppError creates a new AppError with the given code and message.
+// NewAppError 创建带有给定代码和消息的新 AppError。
 func NewAppError(code ErrorCode, msg string) *AppError {
 	return &AppError{Code: code, Message: msg}
 }
 
-// ValidationErrorf creates a 400 validation error with a formatted message.
+// ValidationErrorf 创建 400 校验错误，消息支持格式化。
 func ValidationErrorf(format string, args ...any) *AppError {
 	return &AppError{Code: ErrValidation, Message: fmt.Sprintf(format, args...)}
 }
 
-// NotFoundf creates a 404 not-found error with a formatted message.
+// NotFoundf 创建 404 未找到错误，消息支持格式化。
 func NotFoundf(format string, args ...any) *AppError {
 	return &AppError{Code: ErrNotFound, Message: fmt.Sprintf(format, args...)}
 }
 
-// Conflictf creates a 409 conflict error with a formatted message.
+// Conflictf 创建 409 冲突错误，消息支持格式化。
 func Conflictf(format string, args ...any) *AppError {
 	return &AppError{Code: ErrConflict, Message: fmt.Sprintf(format, args...)}
 }
 
-// --- Enums ---
+// --- 枚举 ---
 
-// EventStatus represents the lifecycle state of an event.
-// Valid values: pending, active, paused, awaiting_completion, completed, jumped, abandoned.
+// EventStatus 表示事件的生命周期状态。
+// 有效值：pending、active、paused、awaiting_completion、completed、jumped、abandoned。
 type EventStatus string
 
-// Event status values representing the full lifecycle of an event.
+// 事件状态值，表示事件的完整生命周期。
 const (
-	// StatusPending means the event is created but plan_start_date has not arrived.
+	// StatusPending 表示事件已创建但 plan_start_date 尚未到达。
 	StatusPending EventStatus = "pending"
 
-	// StatusActive means the event is being actively worked on.
+	// StatusActive 表示事件正在活跃执行中。
 	StatusActive EventStatus = "active"
 
-	// StatusPaused means the event is temporarily suspended by the user.
+	// StatusPaused 表示事件被用户暂时挂起。
 	StatusPaused EventStatus = "paused"
 
-	// StatusAwaitingCompletion is an intermediate state: all stages are done or
-	// deadline has arrived, waiting for user to confirm completion/abandon/jump.
+	// StatusAwaitingCompletion 是中间状态：所有阶段已完成或
+	// 截止日期已到，等待用户确认完成/放弃/跳转。
 	StatusAwaitingCompletion EventStatus = "awaiting_completion"
 
-	// StatusCompleted is a terminal state: event is finished successfully.
+	// StatusCompleted 是终态：事件成功完成。
 	StatusCompleted EventStatus = "completed"
 
-	// StatusJumped is a terminal state: event was transformed into one or more new events.
+	// StatusJumped 是终态：事件被转化为一个或多个新事件。
 	StatusJumped EventStatus = "jumped"
 
-	// StatusAbandoned is a terminal state: event was given up on.
+	// StatusAbandoned 是终态：事件被放弃。
 	StatusAbandoned EventStatus = "abandoned"
 )
 
-// EventType distinguishes one-time events from recurring ones.
+// EventType 区分一次性事件和循环事件。
 type EventType string
 
-// Event type values.
+// 事件类型值。
 const (
-	// TypeOnce is a one-time event with manually created stages.
+	// TypeOnce 是手动创建阶段的一次性事件。
 	TypeOnce EventType = "once"
 
-	// TypeRecurring is a recurring event with auto-generated stages based on a calendar rule.
+	// TypeRecurring 是基于日历规则自动生成阶段的循环事件。
 	TypeRecurring EventType = "recurring"
 )
 
-// Category classifies events by life domain.
+// Category 按生活领域对事件分类。
 type Category string
 
-// Event category values.
+// 事件分类值。
 const (
 	CatWork     Category = "work"
 	CatStudy    Category = "study"
@@ -116,33 +116,33 @@ const (
 	CatLife     Category = "life"
 )
 
-// ValidCategories is the list of all accepted category values.
-// Used for validation in CreateEvent and UpdateEvent.
+// ValidCategories 是所有接受的分类值列表。
+// 用于 CreateEvent 和 UpdateEvent 的校验。
 var ValidCategories = []string{"work", "study", "exercise", "life"}
 
-// StageStatus represents the lifecycle state of a stage.
+// StageStatus 表示阶段的生命周期状态。
 type StageStatus string
 
-// Stage status values.
+// 阶段状态值。
 const (
-	// StagePending means the stage's plan_date has not arrived yet.
+	// StagePending 表示阶段的 plan_date 尚未到达。
 	StagePending StageStatus = "pending"
 
-	// StageActive means the stage's plan_date has arrived and it is being worked on.
+	// StageActive 表示阶段的 plan_date 已到达且正在执行中。
 	StageActive StageStatus = "active"
 
-	// StageCompleted is a terminal state: stage finished successfully.
+	// StageCompleted 是终态：阶段成功完成。
 	StageCompleted StageStatus = "completed"
 
-	// StageSkipped is a terminal state: stage was skipped with an explanation.
+	// StageSkipped 是终态：阶段被跳过并附带说明。
 	StageSkipped StageStatus = "skipped"
 )
 
-// --- Models ---
+// --- 数据模型 ---
 
-// Event is the core entity representing a user's task or goal.
-// It has a lifecycle (status), can contain multiple stages, and tracks
-// deadlines, delays, jump relationships, and linked file paths.
+// Event 是核心实体，表示用户的任务或目标。
+// 拥有生命周期（状态），可包含多个阶段，
+// 追踪截止日期、延期、跳转关系和关联文件路径。
 type Event struct {
 	ID               int64       `json:"id"`
 	Name             string      `json:"name"`
@@ -170,9 +170,9 @@ type Event struct {
 	UpdatedAt        string      `json:"updated_at"`
 }
 
-// Stage is the execution unit of an event. Each stage has a planned date,
-// optional deadline, and tracks its own progress log and conclusion.
-// For recurring events, stages are auto-generated based on the calendar rule.
+// Stage 是事件的执行单元。每个阶段有计划日期、
+// 可选截止日期，并追踪自己的进展日志和结论文本。
+// 对于循环事件，阶段根据日历规则自动生成。
 type Stage struct {
 	ID              int64       `json:"id"`
 	EventID         int64       `json:"event_id"`
@@ -192,8 +192,8 @@ type Stage struct {
 	UpdatedAt       string      `json:"updated_at"`
 }
 
-// Tag is a user-defined label that can be associated with events.
-// Tag names are unique (case-insensitive) among non-deleted tags.
+// Tag 是用户定义的标签，可与事件关联。
+// 标签名在未删除标签中唯一（大小写不敏感）。
 type Tag struct {
 	ID          int64  `json:"id"`
 	Name        string `json:"name"`
@@ -204,8 +204,8 @@ type Tag struct {
 	CreatedAt   string `json:"created_at"`
 }
 
-// Inbox is a system-generated notification message stored in the database.
-// Types include "reminder", "suggestion", "overdue", and "error".
+// Inbox 是系统生成的通知消息，存储在数据库中。
+// 类型包括 "reminder"、"suggestion"、"overdue" 和 "error"。
 type Inbox struct {
 	ID             int64  `json:"id"`
 	Type           string `json:"type"`
@@ -218,9 +218,8 @@ type Inbox struct {
 	CreatedAt      string `json:"created_at"`
 }
 
-// ActivityLog is an immutable record of a data modification operation.
-// It captures what changed, when, and by whom. Activity logs cannot be
-// modified or deleted.
+// ActivityLog 是数据修改操作的不可变记录。
+// 捕获变更内容、时间和操作者。活动日志不可修改或删除。
 type ActivityLog struct {
 	ID            int64  `json:"id"`
 	Timestamp     string `json:"timestamp"`
@@ -231,11 +230,11 @@ type ActivityLog struct {
 	Operator      string `json:"operator"`
 }
 
-// --- State Machine ---
+// --- 状态机 ---
 
-// validTransitions defines the allowed event status transitions.
-// Each source status maps to the set of target statuses it can transition to.
-// Transitions not in this map are rejected. Terminal states are not keys here.
+// validTransitions 定义允许的事件状态转换。
+// 每个源状态映射到可转换到的目标状态集合。
+// 不在此映射中的转换会被拒绝。终态不是此映射的键。
 var validTransitions = map[EventStatus]map[EventStatus]bool{
 	StatusPending:            {StatusActive: true, StatusAbandoned: true},
 	StatusActive:             {StatusPaused: true, StatusAwaitingCompletion: true},
@@ -243,16 +242,16 @@ var validTransitions = map[EventStatus]map[EventStatus]bool{
 	StatusAwaitingCompletion: {StatusCompleted: true, StatusJumped: true, StatusAbandoned: true, StatusActive: true},
 }
 
-// terminalStates lists event statuses that are final and cannot be changed.
-// Once an event reaches a terminal state, no further transitions are allowed.
+// terminalStates 列出最终且不可变更的事件状态。
+// 事件一旦到达终态，不再允许任何转换。
 var terminalStates = map[EventStatus]bool{
 	StatusCompleted: true,
 	StatusJumped:    true,
 	StatusAbandoned: true,
 }
 
-// CanTransition reports whether an event can transition from status 'from' to 'to'.
-// It returns false if 'from' is a terminal state or if the transition is not in validTransitions.
+// CanTransition 报告事件是否可以从状态 from 转换为 to。
+// 若 from 是终态或该转换不在 validTransitions 中，返回 false。
 func CanTransition(from, to EventStatus) bool {
 	if terminalStates[from] {
 		return false
@@ -264,26 +263,26 @@ func CanTransition(from, to EventStatus) bool {
 	return targets[to]
 }
 
-// IsTerminal reports whether status s is a terminal (final) state.
+// IsTerminal 报告状态 s 是否为终态（最终状态）。
 func IsTerminal(s EventStatus) bool {
 	return terminalStates[s]
 }
 
-// stageTerminalStates lists stage statuses that are final.
+// stageTerminalStates 列出阶段的终态。
 var stageTerminalStates = map[StageStatus]bool{
 	StageCompleted: true,
 	StageSkipped:   true,
 }
 
-// IsStageTerminal reports whether status s is a terminal stage state.
+// IsStageTerminal 报告状态 s 是否为阶段终态。
 func IsStageTerminal(s StageStatus) bool {
 	return stageTerminalStates[s]
 }
 
-// --- Validation ---
+// --- 校验 ---
 
-// ValidateCategory checks if c is a valid event category.
-// Returns a ValidationError with valid options if invalid.
+// ValidateCategory 检查 c 是否为有效的事件分类。
+// 无效时返回 ValidationError 并列出有效选项。
 func ValidateCategory(c string) error {
 	for _, v := range ValidCategories {
 		if c == v {
@@ -293,7 +292,7 @@ func ValidateCategory(c string) error {
 	return ValidationErrorf("无效的分类: %s，可选值: work, study, exercise, life", c)
 }
 
-// ValidateEventType checks if t is a valid event type ("once" or "recurring").
+// ValidateEventType 检查 t 是否为有效的事件类型（"once" 或 "recurring"）。
 func ValidateEventType(t string) error {
 	if t != string(TypeOnce) && t != string(TypeRecurring) {
 		return ValidationErrorf("无效的类型: %s，可选值: once, recurring", t)
@@ -301,7 +300,7 @@ func ValidateEventType(t string) error {
 	return nil
 }
 
-// ValidateEventStatus checks if s is a valid event status string.
+// ValidateEventStatus 检查 s 是否为有效的事件状态字符串。
 func ValidateEventStatus(s string) error {
 	switch EventStatus(s) {
 	case StatusPending, StatusActive, StatusPaused, StatusAwaitingCompletion,
@@ -311,28 +310,28 @@ func ValidateEventStatus(s string) error {
 	return ValidationErrorf("无效的状态: %s", s)
 }
 
-// --- Utility ---
+// --- 工具函数 ---
 
-// NowStr returns the current time formatted as "YYYY-MM-DD HH:MM:SS".
-// Used for created_at, updated_at, and activity log timestamps.
+// NowStr 返回当前时间格式化为 "YYYY-MM-DD HH:MM:SS"。
+// 用于 created_at、updated_at 和活动日志时间戳。
 func NowStr() string {
 	return time.Now().Format("2006-01-02 15:04:05")
 }
 
-// TodayStr returns today's date formatted as "YYYY-MM-DD".
-// Used for deadline comparisons, auto-activation checks, and dashboard queries.
+// TodayStr 返回今天日期格式化为 "YYYY-MM-DD"。
+// 用于截止日期比较、自动激活检查和仪表盘查询。
 func TodayStr() string {
 	return time.Now().Format("2006-01-02")
 }
 
-// FormatLogEntry wraps content with a timestamp prefix: "【YYYY-MM-DD HH:MM:SS】content".
-// Used for progress_log and delay_log entries.
+// FormatLogEntry 用时间戳前缀包装内容：【YYYY-MM-DD HH:MM:SS】内容。
+// 用于 progress_log 和 delay_log 条目。
 func FormatLogEntry(content string) string {
 	return fmt.Sprintf("【%s】%s", NowStr(), content)
 }
 
-// ParseJSONStringArray parses a JSON string array from s.
-// Returns nil if s is empty. Silently returns nil on parse errors.
+// ParseJSONStringArray 从 s 解析 JSON 字符串数组。
+// s 为空时返回 nil。解析错误时静默返回 nil。
 func ParseJSONStringArray(s string) []string {
 	if s == "" {
 		return nil
@@ -342,19 +341,19 @@ func ParseJSONStringArray(s string) []string {
 	return arr
 }
 
-// ToJSONString marshals v to a compact JSON string.
-// Returns empty string on error.
+// ToJSONString 将 v 序列化为紧凑 JSON 字符串。
+// 出错时返回空字符串。
 func ToJSONString(v any) string {
 	b, _ := json.Marshal(v)
 	return string(b)
 }
 
-// PriorityMarker returns a display marker based on important/urgent flags.
+// PriorityMarker 根据 important/urgent 标记返回显示标记。
 //
-//	[!!] = important + urgent (highest priority)
-//	[!-] = important only
-//	[-!] = urgent only
-//	[-]  = neither
+//	[!!] = 重要 + 紧急（最高优先级）
+//	[!-] = 仅重要
+//	[-!] = 仅紧急
+//	[-]  = 都不是
 func PriorityMarker(important, urgent int) string {
 	if important == 1 && urgent == 1 {
 		return "[!!]"
@@ -368,8 +367,8 @@ func PriorityMarker(important, urgent int) string {
 	return "[-]"
 }
 
-// DaysBetween calculates the number of days between two "YYYY-MM-DD" date strings.
-// Returns 0 if either date string is unparseable.
+// DaysBetween 计算两个 "YYYY-MM-DD" 日期字符串之间的天数。
+// 若任一日期字符串无法解析，返回 0。
 func DaysBetween(a, b string) int {
 	ta, err := time.Parse("2006-01-02", a)
 	if err != nil {
@@ -382,8 +381,8 @@ func DaysBetween(a, b string) int {
 	return int(tb.Sub(ta).Hours() / 24)
 }
 
-// IsOverdue reports whether the given deadline date is before today.
-// Returns false if the deadline string is unparseable.
+// IsOverdue 报告给定截止日期是否在今天之前。
+// 若截止日期字符串无法解析，返回 false。
 func IsOverdue(deadline string) bool {
 	t, err := time.Parse("2006-01-02", deadline)
 	if err != nil {
@@ -392,8 +391,8 @@ func IsOverdue(deadline string) bool {
 	return t.Before(time.Now().Truncate(24 * time.Hour))
 }
 
-// ParseDuration parses a duration string like "1d", "7d", "30d" into a number of days.
-// Only the "Nd" format (N days) is supported.
+// ParseDuration 将 "1d"、"7d"、"30d" 等持续时间字符串解析为天数。
+// 仅支持 "Nd" 格式（N 天）。
 func ParseDuration(s string) (int, error) {
 	s = strings.TrimSpace(s)
 	if strings.HasSuffix(s, "d") {
@@ -407,16 +406,15 @@ func ParseDuration(s string) (int, error) {
 	return 0, fmt.Errorf("invalid duration format: %s (expected Nd, e.g. 7d)", s)
 }
 
-// SanitizeFTSQuery cleans user input for safe use in SQLite FTS5 MATCH queries.
-// It strips FTS5 special characters ("',():*+-~) and wraps the result in double
-// quotes for literal phrase matching. Returns empty string if input is empty or
-// becomes empty after sanitization.
+// SanitizeFTSQuery 清理用户输入以便安全用于 SQLite FTS5 MATCH 查询。
+// 去除 FTS5 特殊字符（"',():*+-~）并用双引号包裹结果用于字面短语匹配。
+// 输入为空或清理后为空时返回空字符串。
 func SanitizeFTSQuery(s string) string {
 	s = strings.TrimSpace(s)
 	if s == "" {
 		return ""
 	}
-	// Remove FTS5 special characters that could cause syntax errors
+	// 移除可能导致语法错误的 FTS5 特殊字符
 	replacer := strings.NewReplacer(
 		"\"", "",
 		"'", "",
@@ -433,6 +431,6 @@ func SanitizeFTSQuery(s string) string {
 	if s == "" {
 		return ""
 	}
-	// Wrap in double quotes for literal phrase matching
+	// 用双引号包裹用于字面短语匹配
 	return fmt.Sprintf(`"%s"`, s)
 }

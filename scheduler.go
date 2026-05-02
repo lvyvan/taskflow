@@ -1,16 +1,15 @@
-// Package main implements the project management application.
+// Package main 实现项目管理应用。
 //
-// scheduler.go provides a cron-based scheduling engine that powers:
-//   - Periodic reminders (morning todo list, deadline warnings)
-//   - Review generation (evening review, weekly review)
-//   - Inbox digest and overdue detection
-//   - Automatic status progression for events and stages
-//   - Custom shell command execution on schedule
+// scheduler.go 提供基于 cron 的调度引擎，支撑以下功能：
+//   - 周期性提醒（早间待办、截止预警）
+//   - 回顾报告生成（下班前回顾、每周回顾）
+//   - 站内信汇总和超期检测
+//   - 事件和阶段的自动状态推进
+//   - 自定义 shell 命令按计划执行
 //
-// All scheduled actions are configured via Config and registered into
-// a robfig/cron engine during Start(). The scheduler also runs a
-// per-minute deadline checker that auto-activates pending stages/events
-// and transitions active events to awaiting_completion when appropriate.
+// 所有调度动作通过 Config 配置，在 Start() 时注册到
+// robfig/cron 引擎。调度器还运行每分钟一次的截止日期检查器，
+// 自动激活待开始的阶段/事件，并在适当时将活跃事件转为 awaiting_completion。
 package main
 
 import (
@@ -23,33 +22,31 @@ import (
 	"github.com/robfig/cron/v3"
 )
 
-// Scheduler manages scheduled actions using a cron engine.
+// Scheduler 使用 cron 引擎管理调度动作。
 //
-// It holds a reference to the data Store, the application Config,
-// and a robfig/cron.Cron instance that dispatches registered functions
-// at their configured times. A stopCh channel is used to signal
-// graceful shutdown.
+// 持有数据 Store、应用 Config 的引用，
+// 以及一个 robfig/cron.Cron 实例，用于在配置的时间
+// 派发注册的函数。stopCh 通道用于通知优雅关闭。
 type Scheduler struct {
-	// cron is the underlying cron engine from robfig/cron.
+	// cron 是底层的 robfig/cron 引擎。
 	cron *cron.Cron
 
-	// store provides access to the persistent data layer (events, stages,
-	// inbox, activity logs, etc.).
+	// store 提供持久化数据层的访问（事件、阶段、
+	// 站内信、活动日志等）。
 	store *Store
 
-	// config holds the application configuration, including the list of
-	// scheduled actions, custom actions, and time aliases.
+	// config 持有应用配置，包括调度动作列表、
+	// 自定义动作和时间别名。
 	config *Config
 
-	// stopCh is closed when the scheduler has fully stopped.
+	// stopCh 在调度器完全停止后关闭。
 	stopCh chan struct{}
 }
 
-// NewScheduler creates a new Scheduler with the given Store and Config.
+// NewScheduler 使用给定的 Store 和 Config 创建新的 Scheduler。
 //
-// It initializes an empty robfig/cron.Cron instance (with second-level
-// precision disabled — standard 5-field cron expressions) and a stop
-// channel for graceful shutdown signaling.
+// 初始化一个空的 robfig/cron.Cron 实例（禁用秒级精度——
+// 使用标准 5 字段 cron 表达式）和一个用于优雅关闭通知的停止通道。
 func NewScheduler(store *Store, config *Config) *Scheduler {
 	return &Scheduler{
 		cron:   cron.New(),
@@ -59,32 +56,30 @@ func NewScheduler(store *Store, config *Config) *Scheduler {
 	}
 }
 
-// Start begins the scheduler by registering all configured actions and
-// starting the cron engine. It performs the following steps:
+// Start 启动调度器，注册所有配置的动作并启动 cron 引擎。步骤如下：
 //
-//  1. Iterates over Config.ScheduledActions, resolves each action's time
-//     (converting "HH:MM" aliases to cron expressions), and registers
-//     the corresponding predefined action (e.g. morning_reminder, evening_review).
+//  1. 遍历 Config.ScheduledActions，解析每个动作的时间
+//     （将 "HH:MM" 别名转为 cron 表达式），注册对应的预定义动作
+//     （如 morning_reminder、evening_review）。
 //
-//  2. Iterates over Config.CustomActions, resolves their cron expressions
-//     (either directly from Cron field or via TimeAlias), and registers
-//     each for shell-based execution.
+//  2. 遍历 Config.CustomActions，解析其 cron 表达式
+//     （直接来自 Cron 字段或通过 TimeAlias），注册每个
+//     shell 命令的执行。
 //
-//  3. Registers a per-minute deadline checker ("* * * * *") that calls
-//     checkDeadlines to auto-activate stages/events and transition
-//     active events to awaiting_completion.
+//  3. 注册每分钟一次的截止日期检查器（"* * * * *"），
+//     调用 checkDeadlines 自动激活阶段/事件，并在适当时
+//     将活跃事件转为 awaiting_completion。
 //
-//  4. Starts the underlying cron engine, which begins dispatching
-//     registered functions at their scheduled times.
+//  4. 启动底层 cron 引擎，开始在计划时间派发注册的函数。
 func (sc *Scheduler) Start() {
-	// Register all scheduled actions
+	// 注册所有调度动作
 	for _, sa := range sc.config.ScheduledActions {
 		schedule, err := sc.config.GetScheduledActionTime(sa)
 		if err != nil {
 			continue
 		}
 		action := sa.Action
-		// Convert time alias (HH:MM) to cron expression if needed
+		// 若需要，将时间别名（HH:MM）转为 cron 表达式
 		cronExpr := schedule
 		if len(schedule) == 5 && schedule[2] == ':' {
 			cronExpr = TimeAliasToCron(schedule)
@@ -97,7 +92,7 @@ func (sc *Scheduler) Start() {
 		})
 	}
 
-	// Register custom actions
+	// 注册自定义动作
 	for _, ca := range sc.config.CustomActions {
 		cronExpr := ""
 		if ca.Cron != "" {
@@ -120,7 +115,7 @@ func (sc *Scheduler) Start() {
 		})
 	}
 
-	// Check deadline every minute
+	// 每分钟检查截止日期
 	sc.cron.AddFunc("* * * * *", func() {
 		sc.checkDeadlines()
 	})
@@ -128,20 +123,19 @@ func (sc *Scheduler) Start() {
 	sc.cron.Start()
 }
 
-// Stop gracefully stops the scheduler. It stops the underlying cron engine,
-// waits for all currently running jobs to finish, and closes the stopCh
-// channel to signal that shutdown is complete.
+// Stop 优雅停止调度器。停止底层 cron 引擎，
+// 等待所有当前运行的任务完成，然后关闭 stopCh
+// 通知关闭已完成。
 func (sc *Scheduler) Stop() {
 	ctx := sc.cron.Stop()
 	<-ctx.Done()
 	close(sc.stopCh)
 }
 
-// executeAction dispatches a predefined scheduled action by name.
+// executeAction 按名称派发预定义的调度动作。
 //
-// It maps the action string (e.g. "morning_reminder", "evening_review")
-// to the corresponding handler method. After execution, it logs the
-// action to the activity log for audit purposes.
+// 将动作字符串（如 "morning_reminder"、"evening_review"）
+// 映射到对应的处理方法。执行后将动作记录到活动日志以供审计。
 func (sc *Scheduler) executeAction(action string) {
 	now := NowStr()
 	operator := sc.config.User.Name
@@ -164,14 +158,12 @@ func (sc *Scheduler) executeAction(action string) {
 	sc.store.LogActivity("schedule_execute", "action", action, fmt.Sprintf("执行调度动作: %s", action), operator)
 }
 
-// doMorningReminder generates a morning todo list and sends it to the inbox.
+// doMorningReminder 生成早间待办清单并发送到站内信。
 //
-// It retrieves today's active stages via GetTodayData, then builds a
-// formatted reminder listing each stage with its priority mark, event name,
-// stage name, deadline status (if today), and overdue days (if any).
-// A summary line is appended showing total items, overdue count, and
-// today's deadline count. The result is stored as an inbox item of type
-// "reminder".
+// 通过 GetTodayData 获取今日的活跃阶段，然后构建格式化的提醒，
+// 列出每个阶段的优先级标记、事件名、阶段名、截止状态（若今日截止）
+// 和超期天数（若有）。附加汇总行显示总项数、超期数和今日截止数。
+// 结果存储为 "reminder" 类型的站内信。
 func (sc *Scheduler) doMorningReminder(now, operator string) {
 	today := TodayStr()
 	data, err := sc.store.GetTodayData()
@@ -199,15 +191,14 @@ func (sc *Scheduler) doMorningReminder(now, operator string) {
 	sc.store.CreateInbox("reminder", content, nil, nil)
 }
 
-// doEveningReview generates an end-of-day activity summary and sends it to the inbox.
+// doEveningReview 生成下班前的当日活动汇总并发送到站内信。
 //
-// It fetches all activity logs for today, then counts operations by type:
-// "create" (new items), "status_change" (completions/moves), and "update"
-// (modifications). The counts are formatted into a brief review message
-// and stored as an inbox item of type "suggestion".
+// 获取今天的活动日志，按操作类型统计：
+// "create"（新增）、"status_change"（完成/跳转）和 "update"（更新）。
+// 统计结果格式化为简要回顾消息，存储为 "suggestion" 类型的站内信。
 func (sc *Scheduler) doEveningReview(now, operator string) {
 	today := TodayStr()
-	// Get today's activity logs
+	// 获取今天的活动日志
 	logs, _ := sc.store.ListActivityLogs(LogFilter{From: today, To: today})
 
 	var created, completed, updated int
@@ -226,18 +217,17 @@ func (sc *Scheduler) doEveningReview(now, operator string) {
 	sc.store.CreateInbox("suggestion", content, nil, nil)
 }
 
-// doDeadlineWarning checks for events and stages whose deadline falls within
-// the next 24 hours and sends inbox reminders for each.
+// doDeadlineWarning 检查截止日期在未来 24 小时内的事件和阶段，
+// 并为每个发送站内信提醒。
 //
-// It iterates all non-terminal events, and for each event whose deadline
-// is between today and tomorrow (inclusive), it creates a "reminder" inbox
-// item. It also checks each event's non-terminal stages for upcoming
-// deadlines, creating separate reminders for those as well.
+// 遍历所有非终态事件，对截止日期在今天和明天之间（含）的事件
+// 创建 "reminder" 站内信。同时检查每个事件的非终态阶段
+// 是否有即将到来的截止日期，为这些阶段创建单独的提醒。
 func (sc *Scheduler) doDeadlineWarning(now, operator string) {
 	tomorrow := time.Now().AddDate(0, 0, 1).Format("2006-01-02")
 	today := TodayStr()
 
-	// Check events with deadline within 24h
+	// 检查截止日期在 24 小时内的事件
 	events, _ := sc.store.ListEvents(EventFilter{})
 	for _, e := range events {
 		if e.Deadline >= today && e.Deadline <= tomorrow && !IsTerminal(e.Status) {
@@ -246,7 +236,7 @@ func (sc *Scheduler) doDeadlineWarning(now, operator string) {
 		}
 	}
 
-	// Check stages with deadline within 24h
+	// 检查截止日期在 24 小时内的阶段
 	for _, e := range events {
 		if IsTerminal(e.Status) {
 			continue
@@ -261,12 +251,11 @@ func (sc *Scheduler) doDeadlineWarning(now, operator string) {
 	}
 }
 
-// doWeeklyReview generates a weekly status-change summary and sends it to the inbox.
+// doWeeklyReview 生成每周状态变更汇总并发送到站内信。
 //
-// It calculates the start of the current week (Sunday), fetches all
-// "status_change" activity logs since that date, and counts completions,
-// jumps, and abandonments based on the change summary text. The result
-// is stored as an inbox item of type "suggestion".
+// 计算本周起始日期（周日），获取该日期以来的所有
+// "status_change" 活动日志，根据变更摘要文本统计完成、
+// 跳转和放弃的数量。结果存储为 "suggestion" 类型的站内信。
 func (sc *Scheduler) doWeeklyReview(now, operator string) {
 	weekStart := time.Now().AddDate(0, 0, -int(time.Now().Weekday())).Format("2006-01-02")
 	logs, _ := sc.store.ListActivityLogs(LogFilter{From: weekStart, Operation: "status_change"})
@@ -286,19 +275,18 @@ func (sc *Scheduler) doWeeklyReview(now, operator string) {
 	sc.store.CreateInbox("suggestion", content, nil, nil)
 }
 
-// doInboxDigest summarizes unread inbox items and sends a digest notification.
+// doInboxDigest 汇总未读站内信并发送摘要通知。
 //
-// It lists all unread inbox items. If any exist, it checks whether a
-// digest message (containing "未读站内信") already exists to avoid creating
-// a feedback loop of digest-of-digest messages. If no prior digest is found,
-// it creates a new "suggestion" inbox item with the unread count.
+// 列出所有未读站内信。若有未读消息，检查是否已存在
+// 包含"未读站内信"的摘要消息以避免产生摘要的摘要循环。
+// 若未发现先前的摘要，创建新的 "suggestion" 站内信显示未读数。
 func (sc *Scheduler) doInboxDigest(now, operator string) {
 	items, _ := sc.store.ListInbox("", true)
 	if len(items) > 0 {
-		// Check if we already created a digest message recently (avoid feedback loop)
+		// 检查是否最近已创建过摘要消息（避免反馈循环）
 		for _, item := range items {
 			if item.Type == "suggestion" && strings.Contains(item.Content, "未读站内信") {
-				return // Already have a digest message, skip to avoid infinite loop
+				return // 已有摘要消息，跳过以避免无限循环
 			}
 		}
 		content := fmt.Sprintf("未读站内信: %d 条", len(items))
@@ -306,12 +294,12 @@ func (sc *Scheduler) doInboxDigest(now, operator string) {
 	}
 }
 
-// doOverdueCheck detects events that have passed their deadline without reaching
-// a terminal status, and sends overdue notifications to the inbox.
+// doOverdueCheck 检测已超过截止日期但未到达终态的事件，
+// 并向站内信发送超期通知。
 //
-// It iterates all events, comparing each event's deadline to today's date.
-// For non-terminal events whose deadline is in the past, it calculates
-// the number of overdue days and creates an "overdue" inbox item.
+// 遍历所有事件，比较每个事件的截止日期与今天日期。
+// 对截止日期已过且非终态的事件，计算超期天数
+// 并创建 "overdue" 站内信。
 func (sc *Scheduler) doOverdueCheck(now, operator string) {
 	today := TodayStr()
 	events, _ := sc.store.ListEvents(EventFilter{})
@@ -324,29 +312,25 @@ func (sc *Scheduler) doOverdueCheck(now, operator string) {
 	}
 }
 
-// checkDeadlines performs automatic status progression based on dates and
-// completion state. It runs every minute and handles three cases:
+// checkDeadlines 根据日期和完成状态执行自动状态推进。
+// 每分钟运行一次，处理三种情况：
 //
-//  1. Stage activation: pending stages whose plan_date <= today are
-//     automatically set to active status.
+//  1. 阶段激活：plan_date <= 今天的待开始阶段自动设为 active 状态。
 //
-//  2. Event activation: pending events whose plan_start_date <= today are
-//     automatically set to active status, with an activity log entry.
+//  2. 事件激活：plan_start_date <= 今天的待开始事件自动设为 active 状态，
+//     并记录活动日志。
 //
-//  3. Event awaiting_completion transition: active events are checked for
-//     two conditions:
-//     a) For "once" type events: if all stages are completed or skipped,
-//        the event transitions to awaiting_completion and an inbox suggestion
-//        is created.
-//     b) If the event's deadline <= today and the event has at least one
-//        stage, it transitions to awaiting_completion. If no stages exist,
-//        only an overdue notification is sent (the user hasn't started
-//        working on it yet).
+//  3. 事件 awaiting_completion 转换：检查活跃事件的两个条件：
+//     a) 对 "once" 类型事件：若所有阶段已完成或已跳过，
+//        事件转为 awaiting_completion 并创建站内信建议。
+//     b) 若事件的 deadline <= 今天且事件至少有一个阶段，
+//        事件转为 awaiting_completion。若无阶段，
+//        仅发送超期通知（用户尚未开始执行）。
 func (sc *Scheduler) checkDeadlines() {
 	today := TodayStr()
 	operator := sc.config.User.Name
 
-	// Auto-activate pending stages whose plan_date has reached
+	// 自动激活 plan_date 已到达的待开始阶段
 	rows, _ := sc.store.db.Query("SELECT id FROM stages WHERE is_deleted=0 AND status='pending' AND plan_date<=?", today)
 	if rows != nil {
 		defer rows.Close()
@@ -357,7 +341,7 @@ func (sc *Scheduler) checkDeadlines() {
 		}
 	}
 
-	// Auto-activate pending events whose plan_start_date has reached
+	// 自动激活 plan_start_date 已到达的待开始事件
 	rows2, _ := sc.store.db.Query("SELECT id FROM events WHERE is_deleted=0 AND status='pending' AND plan_start_date IS NOT NULL AND plan_start_date<=?", today)
 	if rows2 != nil {
 		defer rows2.Close()
@@ -369,7 +353,7 @@ func (sc *Scheduler) checkDeadlines() {
 		}
 	}
 
-	// Check for events that should transition to awaiting_completion
+	// 检查应转为 awaiting_completion 的事件
 	rows3, _ := sc.store.db.Query("SELECT id, type, deadline FROM events WHERE is_deleted=0 AND status='active'")
 	if rows3 != nil {
 		defer rows3.Close()
@@ -378,10 +362,10 @@ func (sc *Scheduler) checkDeadlines() {
 			var eventType, deadline string
 			rows3.Scan(&id, &eventType, &deadline)
 
-			// Track if already transitioned to avoid duplicate notifications
+			// 跟踪是否已转换，避免重复通知
 			transitioned := false
 
-			// Check: all stages done (once-type only)
+			// 检查：所有阶段已完成（仅 once 类型）
 			if eventType == string(TypeOnce) {
 				var total, done, skipped int
 				sc.store.db.QueryRow("SELECT COUNT(*), COALESCE(SUM(CASE WHEN status='completed' THEN 1 ELSE 0 END),0), COALESCE(SUM(CASE WHEN status='skipped' THEN 1 ELSE 0 END),0) FROM stages WHERE event_id=? AND is_deleted=0", id).Scan(&total, &done, &skipped)
@@ -395,9 +379,9 @@ func (sc *Scheduler) checkDeadlines() {
 				}
 			}
 
-			// Check: deadline reached (skip if already transitioned above)
-			// Only mark awaiting_completion if the event has at least one stage
-			// (no stages + deadline = user hasn't started working on it yet)
+			// 检查：截止日期已到（若上面已转换则跳过）
+			// 仅在事件至少有一个阶段时标记 awaiting_completion
+			// （无阶段 + 截止日期 = 用户尚未开始执行）
 			if !transitioned && deadline <= today {
 				var stageCount int
 				sc.store.db.QueryRow("SELECT COUNT(*) FROM stages WHERE event_id=? AND is_deleted=0", id).Scan(&stageCount)
@@ -408,7 +392,7 @@ func (sc *Scheduler) checkDeadlines() {
 					sc.store.db.QueryRow("SELECT name FROM events WHERE id=?", id).Scan(&eventName)
 					sc.store.CreateInbox("overdue", fmt.Sprintf("事件「%s」deadline 已到达，建议确认完成", eventName), &id, nil)
 				} else {
-					// No stages but deadline passed - send overdue notification only
+					// 无阶段但截止日期已过——仅发送超期通知
 					var eventName string
 					sc.store.db.QueryRow("SELECT name FROM events WHERE id=?", id).Scan(&eventName)
 					overdueDays := DaysBetween(deadline, today)
@@ -419,16 +403,14 @@ func (sc *Scheduler) checkDeadlines() {
 	}
 }
 
-// executeCustomAction runs a user-defined shell command as a scheduled action.
+// executeCustomAction 运行用户定义的 shell 命令作为调度动作。
 //
-// It executes the command specified in CustomAction.Command via "sh -c" with
-// the working directory set to the store's data directory. A context-based
-// timeout is applied (defaulting to 30 seconds if not specified) to prevent
-// runaway processes.
+// 通过 "sh -c" 执行 CustomAction.Command 中指定的命令，
+// 工作目录设为 store 的数据目录。应用基于 context 的超时
+// （未指定时默认 30 秒）以防止进程失控。
 //
-// On success, the action is logged to the activity log. On failure, an
-// "error" inbox item is created with the error details and command output,
-// and the failure is logged.
+// 成功时将动作记录到活动日志。失败时创建 "error" 站内信
+// 包含错误详情和命令输出，并记录失败日志。
 func (sc *Scheduler) executeCustomAction(ca CustomAction) {
 	operator := sc.config.User.Name
 	timeout := ca.Timeout
@@ -455,19 +437,17 @@ func (sc *Scheduler) executeCustomAction(ca CustomAction) {
 	}
 }
 
-// TimeAliasToCron converts a time alias in "HH:MM" format to a standard
-// 5-field cron expression.
+// TimeAliasToCron 将 "HH:MM" 格式的时间别名转换为标准 5 字段 cron 表达式。
 //
-// The conversion extracts the hour and minute components and places them
-// into cron's "minute hour dom month dow" format, with day-of-month,
-// month, and day-of-week set to wildcard (*).
+// 转换提取小时和分钟部分，放入 cron 的 "分钟 小时 日 月 星期" 格式，
+// 日、月和星期设为通配符（*）。
 //
-// Examples:
+// 示例：
 //
-//	"09:00" → "0 9 * * *"   (every day at 09:00)
-//	"16:30" → "30 16 * * *"  (every day at 16:30)
+//	"09:00" → "0 9 * * *"   （每天 09:00）
+//	"16:30" → "30 16 * * *"  （每天 16:30）
 //
-// If the input is not a valid 5-character HH:MM string, it is returned as-is.
+// 若输入不是有效的 5 字符 HH:MM 字符串，原样返回。
 func TimeAliasToCron(alias string) string {
 	if len(alias) == 5 && alias[2] == ':' {
 		return fmt.Sprintf("%s %s * * *", alias[3:5], alias[0:2])
@@ -475,19 +455,18 @@ func TimeAliasToCron(alias string) string {
 	return alias
 }
 
-// NextCronDate returns the next date (in "2006-01-02" format) matching the
-// given calendar rule that falls after afterDate.
+// NextCronDate 返回给定日历规则在 afterDate 之后的下一个匹配日期
+// （格式为 "2006-01-02"）。
 //
-// The rule can be a preset name (e.g. "daily", "weekdays", "monthly:first")
-// or a standard cron expression. It uses CalendarRuleToCron to convert the
-// rule to a cron expression, then uses robfig/cron's parser to compute the
-// next matching time.
+// 规则可以是预设名称（如 "daily"、"weekdays"、"monthly:first"）
+// 或标准 cron 表达式。使用 CalendarRuleToCron 将规则转为 cron 表达式，
+// 然后用 robfig/cron 的解析器计算下一个匹配时间。
 //
-// A special case is made for "monthly:last", which cannot be expressed as a
-// standard cron expression and is handled by nextMonthlyLast.
+// "monthly:last" 有特殊处理，因为无法用标准 cron 表达式表示，
+// 由 nextMonthlyLast 处理。
 //
-// If afterDate is empty, today's date is used as the starting point.
-// Returns an empty string if the rule is invalid or cannot be parsed.
+// afterDate 为空时使用今天日期作为起始点。
+// 规则无效或无法解析时返回空字符串。
 func NextCronDate(rule, afterDate string) string {
 	if afterDate == "" {
 		afterDate = TodayStr()
@@ -498,7 +477,7 @@ func NextCronDate(rule, afterDate string) string {
 		return ""
 	}
 
-	// Special handling for monthly:last
+	// monthly:last 的特殊处理
 	if rule == "monthly:last" {
 		return nextMonthlyLast(t)
 	}
@@ -518,46 +497,43 @@ func NextCronDate(rule, afterDate string) string {
 	return next.Format("2006-01-02")
 }
 
-// nextMonthlyLast finds the next last-day-of-month after the given date.
+// nextMonthlyLast 查找给定日期之后的下一个每月最后一天。
 //
-// It first checks the current month's last day. If that day is still in the
-// future relative to 'after', it returns that date. Otherwise, it returns
-// the last day of the next month.
+// 先检查当月的最后一天。若该日期仍在 'after' 之后，
+// 返回该日期。否则返回下月的最后一天。
 //
-// This is needed because "monthly:last" cannot be represented as a standard
-// cron expression (last day varies between 28-31).
+// 这是必需的，因为 "monthly:last" 无法用标准 cron 表示
+// （最后一天在 28-31 之间变化）。
 func nextMonthlyLast(after time.Time) string {
-	// Start from the first of next month, then go to last day
+	// 从下月第一天开始，然后到月末
 	year, month, _ := after.Date()
-	// Try current month's last day first
+	// 先尝试当月最后一天
 	lastDay := time.Date(year, month+1, 0, 0, 0, 0, 0, time.Local)
 	if lastDay.After(after) {
 		return lastDay.Format("2006-01-02")
 	}
-	// Next month's last day
+	// 下月最后一天
 	lastDay = time.Date(year, month+2, 0, 0, 0, 0, 0, time.Local)
 	return lastDay.Format("2006-01-02")
 }
 
-// CalendarRuleToCron converts a human-readable calendar rule preset to a
-// standard 5-field cron expression.
+// CalendarRuleToCron 将人类可读的日历规则预设转换为标准 5 字段 cron 表达式。
 //
-// Supported presets:
+// 支持的预设：
 //
-//	"daily"         → "0 0 * * *"       (every day at midnight)
-//	"weekdays"      → "0 0 * * 1-5"     (Monday through Friday)
-//	"weekends"      → "0 0 * * 0,6"     (Saturday and Sunday)
-//	"mon".."sun"    → "0 0 * * N"       (specific weekday)
-//	"monthly:first" → "0 0 1 * *"       (1st of every month)
-//	"monthly:15"    → "0 0 15 * *"      (15th of every month)
-//	"monthly:last"  → "" (handled specially by NextCronDate/nextMonthlyLast)
-//	"quarterly"     → "0 0 1 1,4,7,10 *" (1st of Jan, Apr, Jul, Oct)
-//	"yearly"        → "0 0 1 1 *"       (January 1st)
-//	"biweekly"      → "0 0 1,15 * *"    (1st and 15th of every month)
+//	"daily"         → "0 0 * * *"       （每天午夜）
+//	"weekdays"      → "0 0 * * 1-5"     （周一至周五）
+//	"weekends"      → "0 0 * * 0,6"     （周六和周日）
+//	"mon".."sun"    → "0 0 * * N"       （指定星期几）
+//	"monthly:first" → "0 0 1 * *"       （每月 1 日）
+//	"monthly:15"    → "0 0 15 * *"      （每月 15 日）
+//	"monthly:last"  → ""（由 NextCronDate/nextMonthlyLast 特殊处理）
+//	"quarterly"     → "0 0 1 1,4,7,10 *"（1、4、7、10 月的 1 日）
+//	"yearly"        → "0 0 1 1 *"       （1 月 1 日）
+//	"biweekly"      → "0 0 1,15 * *"    （每月 1 日和 15 日）
 //
-// If the rule is not a recognized preset, it is validated as a raw cron
-// expression. Returns an empty string if the rule is neither a valid preset
-// nor a valid cron expression.
+// 若规则不是已识别的预设，将其作为原始 cron 表达式验证。
+// 规则既不是有效预设也不是有效 cron 表达式时返回空字符串。
 func CalendarRuleToCron(rule string) string {
 	presets := map[string]string{
 		"daily":         "0 0 * * *",
@@ -575,14 +551,14 @@ func CalendarRuleToCron(rule string) string {
 		"quarterly":     "0 0 1 1,4,7,10 *",
 		"yearly":        "0 0 1 1 *",
 		"biweekly":      "0 0 1,15 * *",
-		// monthly:last handled specially in NextCronDate
+		// monthly:last 在 NextCronDate 中特殊处理
 	}
 
 	if v, ok := presets[rule]; ok {
 		return v
 	}
 
-	// Try as standard cron expression
+	// 尝试作为标准 cron 表达式解析
 	if _, err := cron.ParseStandard(rule); err == nil {
 		return rule
 	}

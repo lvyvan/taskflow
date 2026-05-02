@@ -1,0 +1,1 @@
+taskflow event create --name "游泳" --category exercise --type recurring --plan-start 2026-05-02 --deadline 2026-12-31 --calendar-rule daily --important --note "世纪英豪B通->2030-12-10到期，众联游泳馆 10次 2026-5-26到期，30此卡未开卡" --desc "尽量每天都去，提升心肺能力，有氧减肥"

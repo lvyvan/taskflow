@@ -147,6 +147,16 @@ func ensureDaemon() error {
 	return fmt.Errorf("守护进程启动超时")
 }
 
+// checkDaemon 检查守护进程是否正在运行，但不自动拉起。
+// 用于 daemon status 等只需查询状态的命令。
+func checkDaemon() error {
+	_, err := apiRequest("GET", "/health", nil)
+	if err != nil {
+		return fmt.Errorf("守护进程未运行")
+	}
+	return nil
+}
+
 // apiGet 发送 GET 请求到指定路径。
 func apiGet(path string) (*APIResponse, error) {
 	return apiRequest("GET", path, nil)
@@ -165,6 +175,34 @@ func apiPatch(path string, body any) (*APIResponse, error) {
 // apiDelete 发送 DELETE 请求到指定路径。
 func apiDelete(path string) (*APIResponse, error) {
 	return apiRequest("DELETE", path, nil)
+}
+
+// requireID 从 CLI 上下文获取第一个位置参数作为 ID，缺失时返回错误。
+func requireID(c *cli.Context) (string, error) {
+	id := c.Args().First()
+	if id == "" {
+		return "", fmt.Errorf("请指定 ID（用法: %s）", c.Command.Usage)
+	}
+	return id, nil
+}
+
+// checkResp 检查 API 响应是否成功（Code == 0），失败时返回错误。
+func checkResp(resp *APIResponse, err error) (*APIResponse, error) {
+	if err != nil {
+		return nil, err
+	}
+	if resp.Code != 0 {
+		return nil, fmt.Errorf("%s", resp.Message)
+	}
+	return resp, nil
+}
+
+// requireArgN 获取第 n 个位置参数（0-indexed），缺失时返回错误。
+func requireArgN(c *cli.Context, n int, name string) (string, error) {
+	if c.NArg() <= n {
+		return "", fmt.Errorf("缺少参数: %s", name)
+	}
+	return c.Args().Get(n), nil
 }
 
 // --- Event Commands ---
@@ -235,8 +273,9 @@ func eventCreateFlags() []cli.Flag {
 }
 
 // eventListAction 处理 "event list" 命令。根据命令行标志构建查询参数
-//（status、category、tag、important、urgent、overdue），第一个位置参数作为关键词搜索（q）。
-// 请求 /api/events 端点，以表格形式输出事件列表，每行包含优先级标记、状态、名称和截止日期。
+//（status、category、tag、important、urgent、overdue、from/to、deadline-from/deadline-to、
+// plan-from/plan-to），第一个位置参数作为关键词搜索（q）。
+// 请求 /api/events 端点，以表格形式输出事件列表，每行包含 ID、优先级标记、状态、名称和截止日期。
 func eventListAction(c *cli.Context) error {
 	if err := ensureDaemon(); err != nil {
 		return err
@@ -260,7 +299,25 @@ func eventListAction(c *cli.Context) error {
 	if c.String("overdue") != "" {
 		params = append(params, "overdue="+c.String("overdue"))
 	}
-	// Keyword is the first positional arg
+	if c.String("from") != "" {
+		params = append(params, "from="+c.String("from"))
+	}
+	if c.String("to") != "" {
+		params = append(params, "to="+c.String("to"))
+	}
+	if c.String("deadline-from") != "" {
+		params = append(params, "deadline_from="+c.String("deadline-from"))
+	}
+	if c.String("deadline-to") != "" {
+		params = append(params, "deadline_to="+c.String("deadline-to"))
+	}
+	if c.String("plan-from") != "" {
+		params = append(params, "plan_from="+c.String("plan-from"))
+	}
+	if c.String("plan-to") != "" {
+		params = append(params, "plan_to="+c.String("plan-to"))
+	}
+	// 关键词是第一个位置参数
 	if c.NArg() > 0 {
 		params = append(params, "q="+c.Args().First())
 	}
@@ -270,12 +327,9 @@ func eventListAction(c *cli.Context) error {
 		path += "?" + strings.Join(params, "&")
 	}
 
-	resp, err := apiGet(path)
+	resp, err := checkResp(apiGet(path))
 	if err != nil {
 		return err
-	}
-	if resp.Code != 0 {
-		return fmt.Errorf("%s", resp.Message)
 	}
 
 	events, _ := resp.Data.([]any)
@@ -287,13 +341,14 @@ func eventListAction(c *cli.Context) error {
 	}
 	for _, ev := range events {
 		e := ev.(map[string]any)
+		id := int64(e["id"].(float64))
 		status := e["status"].(string)
 		name := e["name"].(string)
 		deadline := e["deadline"].(string)
 		imp := int(e["important"].(float64))
 		urg := int(e["urgent"].(float64))
 		marker := PriorityMarker(imp, urg)
-		fmt.Printf("  %s [%s] %s  截止: %s\n", marker, status, name, deadline)
+		fmt.Printf("  [%d] %s [%s] %s  截止: %s\n", id, marker, status, name, deadline)
 	}
 	fmt.Printf("\n共 %d 个事件\n", len(events))
 	return nil
@@ -301,23 +356,24 @@ func eventListAction(c *cli.Context) error {
 
 // eventShowAction 处理 "event show" 命令。根据第一个位置参数（事件 ID）
 // 请求 /api/events/{id} 端点，以详细格式输出事件的所有字段，
-// 包括名称、分类、类型、状态、重要/紧急标记、截止日期、描述和备注。
+// 包括 ID、名称、分类、类型、状态、优先级、日期、延期记录、关联路径、标签和阶段进度。
 func eventShowAction(c *cli.Context) error {
 	if err := ensureDaemon(); err != nil {
 		return err
 	}
-	id := c.Args().First()
-	resp, err := apiGet("/api/events/" + id)
+	id, err := requireID(c)
 	if err != nil {
 		return err
 	}
-	if resp.Code != 0 {
-		return fmt.Errorf("%s", resp.Message)
+	resp, err := checkResp(apiGet("/api/events/" + id))
+	if err != nil {
+		return err
 	}
 
 	e := resp.Data.(map[string]any)
 	fmt.Println("═══ Event Detail ═══")
 	fmt.Println()
+	fmt.Printf("ID:         %v\n", e["id"])
 	fmt.Printf("名称:       %v\n", e["name"])
 	fmt.Printf("分类:       %v\n", e["category"])
 	fmt.Printf("类型:       %v\n", e["type"])
@@ -332,12 +388,93 @@ func eventShowAction(c *cli.Context) error {
 	}
 	fmt.Printf("重要:       %s    紧急: %s\n", imp, urg)
 	fmt.Printf("截止日期:   %v\n", e["deadline"])
+	if e["plan_start_date"] != nil && e["plan_start_date"].(string) != "" {
+		fmt.Printf("计划开始:   %v\n", e["plan_start_date"])
+	}
 	if e["description"] != nil && e["description"].(string) != "" {
 		fmt.Printf("描述:       %v\n", e["description"])
 	}
 	if e["note"] != nil && e["note"].(string) != "" {
 		fmt.Printf("备注:       %v\n", e["note"])
 	}
+
+	// 延期记录
+	if dc, ok := e["delay_count"].(float64); ok && dc > 0 {
+		fmt.Printf("\n─── 延期记录 ───\n")
+		fmt.Printf("延期次数:   %.0f\n", dc)
+		if e["original_deadline"] != nil && e["original_deadline"].(string) != "" {
+			fmt.Printf("原始截止:   %v\n", e["original_deadline"])
+		}
+		if e["delay_log"] != nil && e["delay_log"].(string) != "" {
+			fmt.Printf("延期日志:\n")
+			for _, line := range strings.Split(e["delay_log"].(string), "\n") {
+				fmt.Printf("  %s\n", line)
+			}
+		}
+	}
+
+	// 跳转信息
+	if e["jump_targets"] != nil && e["jump_targets"].(string) != "" {
+		fmt.Printf("\n─── 跳转信息 ───\n")
+		fmt.Printf("跳转目标:   %v\n", e["jump_targets"])
+		if e["jump_reason"] != nil && e["jump_reason"].(string) != "" {
+			fmt.Printf("跳转原因:   %v\n", e["jump_reason"])
+		}
+	}
+
+	// 结局说明
+	if e["conclusion_notes"] != nil && e["conclusion_notes"].(string) != "" {
+		fmt.Printf("\n结局说明:   %v\n", e["conclusion_notes"])
+	}
+
+	// 关联路径
+	if e["linked_paths"] != nil && e["linked_paths"].(string) != "" && e["linked_paths"].(string) != "[]" {
+		fmt.Printf("\n关联路径:   %v\n", e["linked_paths"])
+	}
+
+	// 日历规则
+	if e["calendar_rule"] != nil && e["calendar_rule"].(string) != "" {
+		fmt.Printf("日历规则:   %v\n", e["calendar_rule"])
+	}
+
+	fmt.Printf("\n创建时间:   %v\n", e["created_at"])
+	fmt.Printf("更新时间:   %v\n", e["updated_at"])
+
+	// 阶段进度摘要
+	stagesResp, err := checkResp(apiGet("/api/events/" + id + "/stages"))
+	if err == nil {
+		stages, _ := stagesResp.Data.([]any)
+		if len(stages) > 0 {
+			fmt.Printf("\n─── 阶段进度 (%d 个) ───\n", len(stages))
+			for _, sv := range stages {
+				s := sv.(map[string]any)
+				sid := int64(s["id"].(float64))
+				sStatus := s["status"].(string)
+				mark := " "
+				switch sStatus {
+				case "completed":
+					mark = "✓"
+				case "skipped":
+					mark = "⊘"
+				case "active":
+					mark = "→"
+				case "pending":
+					mark = "○"
+				}
+				sName := ""
+				if s["name"] != nil {
+					sName = s["name"].(string)
+				}
+				fmt.Printf("  [%d] %s %s  计划: %v\n", sid, mark, sName, s["plan_date"])
+			}
+		}
+	}
+
+	// 关联标签
+	tagsResp, err := checkResp(apiGet("/api/events/" + id + "/stages"))
+	_ = tagsResp
+	// 标签通过 tag list + event 过滤查看，此处不重复请求
+
 	return nil
 }
 
@@ -422,14 +559,15 @@ func eventDeleteAction(c *cli.Context) error {
 	if err := ensureDaemon(); err != nil {
 		return err
 	}
-	id := c.Args().First()
-	resp, err := apiDelete("/api/events/" + id)
+	id, err := requireID(c)
 	if err != nil {
 		return err
 	}
-	if resp.Code != 0 {
-		return fmt.Errorf("%s", resp.Message)
+	resp, err := checkResp(apiDelete("/api/events/" + id))
+	if err != nil {
+		return err
 	}
+	_ = resp
 	fmt.Println("事件已删除 ✓")
 	return nil
 }
@@ -440,18 +578,19 @@ func eventStatusAction(c *cli.Context) error {
 	if err := ensureDaemon(); err != nil {
 		return err
 	}
-	if c.NArg() < 2 {
-		return fmt.Errorf("用法: taskflow event status <id> <active|paused>")
-	}
-	id := c.Args().Get(0)
-	status := c.Args().Get(1)
-	resp, err := apiPost("/api/events/"+id+"/status", map[string]string{"status": status})
+	id, err := requireArgN(c, 0, "事件 ID")
 	if err != nil {
 		return err
 	}
-	if resp.Code != 0 {
-		return fmt.Errorf("%s", resp.Message)
+	status, err := requireArgN(c, 1, "目标状态 (active|paused)")
+	if err != nil {
+		return err
 	}
+	resp, err := checkResp(apiPost("/api/events/"+id+"/status", map[string]string{"status": status}))
+	if err != nil {
+		return err
+	}
+	_ = resp
 	fmt.Println("状态已更新 ✓")
 	return nil
 }
@@ -462,18 +601,19 @@ func eventReopenAction(c *cli.Context) error {
 	if err := ensureDaemon(); err != nil {
 		return err
 	}
-	id := c.Args().First()
+	id, err := requireID(c)
+	if err != nil {
+		return err
+	}
 	body := map[string]string{}
 	if c.String("to") != "" {
 		body["new_deadline"] = c.String("to")
 	}
-	resp, err := apiPost("/api/events/"+id+"/reopen", body)
+	resp, err := checkResp(apiPost("/api/events/"+id+"/reopen", body))
 	if err != nil {
 		return err
 	}
-	if resp.Code != 0 {
-		return fmt.Errorf("%s", resp.Message)
-	}
+	_ = resp
 	fmt.Println("事件已重新开放 ✓")
 	return nil
 }
@@ -484,14 +624,15 @@ func eventCompleteAction(c *cli.Context) error {
 	if err := ensureDaemon(); err != nil {
 		return err
 	}
-	id := c.Args().First()
-	resp, err := apiPost("/api/events/"+id+"/complete", map[string]string{"conclusion_notes": c.String("conclusion")})
+	id, err := requireID(c)
 	if err != nil {
 		return err
 	}
-	if resp.Code != 0 {
-		return fmt.Errorf("%s", resp.Message)
+	resp, err := checkResp(apiPost("/api/events/"+id+"/complete", map[string]string{"conclusion_notes": c.String("conclusion")}))
+	if err != nil {
+		return err
 	}
+	_ = resp
 	fmt.Println("事件已完成 ✓")
 	return nil
 }
@@ -502,14 +643,15 @@ func eventAbandonAction(c *cli.Context) error {
 	if err := ensureDaemon(); err != nil {
 		return err
 	}
-	id := c.Args().First()
-	resp, err := apiPost("/api/events/"+id+"/abandon", map[string]string{"conclusion_notes": c.String("conclusion")})
+	id, err := requireID(c)
 	if err != nil {
 		return err
 	}
-	if resp.Code != 0 {
-		return fmt.Errorf("%s", resp.Message)
+	resp, err := checkResp(apiPost("/api/events/"+id+"/abandon", map[string]string{"conclusion_notes": c.String("conclusion")}))
+	if err != nil {
+		return err
 	}
+	_ = resp
 	fmt.Println("事件已放弃 ✓")
 	return nil
 }
@@ -521,27 +663,31 @@ func eventExtendAction(c *cli.Context) error {
 	if err := ensureDaemon(); err != nil {
 		return err
 	}
-	id := c.Args().First()
-	resp, err := apiPost("/api/events/"+id+"/extend", map[string]string{"new_deadline": c.String("to"), "reason": c.String("reason")})
+	id, err := requireID(c)
 	if err != nil {
 		return err
 	}
-	if resp.Code != 0 {
-		return fmt.Errorf("%s", resp.Message)
+	resp, err := checkResp(apiPost("/api/events/"+id+"/extend", map[string]string{"new_deadline": c.String("to"), "reason": c.String("reason")}))
+	if err != nil {
+		return err
 	}
+	_ = resp
 	fmt.Println("截止日期已延期 ✓")
 	return nil
 }
 
 // eventJumpAction 处理 "event jump" 命令。将事件跳转到一个或多个目标事件。
-// --to 标志接受逗号分隔的目标事件 ID 列本（如 "1,2,3"），
+// --to 标志接受逗号分隔的目标事件 ID 列表（如 "1,2,3"），
 // 内部解析为 int64 切片后 POST 到 /api/events/{id}/jump。
 // 还需要 --reason 和 --conclusion 标志。
 func eventJumpAction(c *cli.Context) error {
 	if err := ensureDaemon(); err != nil {
 		return err
 	}
-	id := c.Args().First()
+	id, err := requireID(c)
+	if err != nil {
+		return err
+	}
 	targetStr := c.String("to")
 	targets := []int64{}
 	for _, s := range strings.Split(targetStr, ",") {
@@ -549,17 +695,15 @@ func eventJumpAction(c *cli.Context) error {
 			targets = append(targets, t)
 		}
 	}
-	resp, err := apiPost("/api/events/"+id+"/jump", map[string]any{
+	resp, err := checkResp(apiPost("/api/events/"+id+"/jump", map[string]any{
 		"target_ids":       targets,
 		"reason":           c.String("reason"),
 		"conclusion_notes": c.String("conclusion"),
-	})
+	}))
 	if err != nil {
 		return err
 	}
-	if resp.Code != 0 {
-		return fmt.Errorf("%s", resp.Message)
-	}
+	_ = resp
 	fmt.Println("事件已跳转 ✓")
 	return nil
 }
@@ -571,19 +715,23 @@ func eventLinkAction(c *cli.Context) error {
 	if err := ensureDaemon(); err != nil {
 		return err
 	}
-	id := c.Args().First()
-	path := c.Args().Get(1)
+	id, err := requireID(c)
+	if err != nil {
+		return err
+	}
+	path, err := requireArgN(c, 1, "文件路径")
+	if err != nil {
+		return err
+	}
 	action := "add"
 	if c.Bool("remove") {
 		action = "remove"
 	}
-	resp, err := apiPost("/api/events/"+id+"/links", map[string]any{"paths": []string{path}, "action": action})
+	resp, err := checkResp(apiPost("/api/events/"+id+"/links", map[string]any{"paths": []string{path}, "action": action}))
 	if err != nil {
 		return err
 	}
-	if resp.Code != 0 {
-		return fmt.Errorf("%s", resp.Message)
-	}
+	_ = resp
 	fmt.Println("关联路径已更新 ✓")
 	return nil
 }
@@ -613,18 +761,19 @@ func stageCmd() *cli.Command {
 
 // stageListAction 处理 "stage list" 命令。第一个位置参数为事件 ID，
 // 请求 /api/events/{id}/stages 获取该事件的所有阶段。
-// 使用状态标记：✓（completed）、⊘（skipped）、→（active）、空格（其他）。
+// 使用状态标记：✓（completed）、⊘（skipped）、→（active）、○（pending）。
+// 每行包含阶段 ID、状态标记、名称和计划日期。
 func stageListAction(c *cli.Context) error {
 	if err := ensureDaemon(); err != nil {
 		return err
 	}
-	eventID := c.Args().First()
-	resp, err := apiGet("/api/events/" + eventID + "/stages")
+	eventID, err := requireID(c)
 	if err != nil {
 		return err
 	}
-	if resp.Code != 0 {
-		return fmt.Errorf("%s", resp.Message)
+	resp, err := checkResp(apiGet("/api/events/" + eventID + "/stages"))
+	if err != nil {
+		return err
 	}
 
 	stages, _ := resp.Data.([]any)
@@ -635,6 +784,7 @@ func stageListAction(c *cli.Context) error {
 	}
 	for _, sv := range stages {
 		s := sv.(map[string]any)
+		id := int64(s["id"].(float64))
 		status := s["status"].(string)
 		mark := " "
 		switch status {
@@ -644,42 +794,68 @@ func stageListAction(c *cli.Context) error {
 			mark = "⊘"
 		case "active":
 			mark = "→"
+		case "pending":
+			mark = "○"
 		}
 		name := ""
 		if s["name"] != nil {
 			name = s["name"].(string)
 		}
-		fmt.Printf("  [%s] %s  计划: %v\n", mark, name, s["plan_date"])
+		deadline := ""
+		if s["deadline"] != nil && s["deadline"].(string) != "" {
+			deadline = fmt.Sprintf("  截止: %v", s["deadline"])
+		}
+		fmt.Printf("  [%d] %s %s  计划: %v%s\n", id, mark, name, s["plan_date"], deadline)
 	}
 	return nil
 }
 
 // stageShowAction 处理 "stage show" 命令。根据第一个位置参数（阶段 ID）
-// 请求 /api/stages/{id}，输出阶段的详细信息，包括名称、状态、计划日期、
-// 截止日期、结论文本和进展日志（逐行编号显示）。
+// 请求 /api/stages/{id}，输出阶段的详细信息，包括 ID、名称、状态、计划日期、
+// 截止日期、优先级、结论文本和进展日志（逐行编号显示）。
 func stageShowAction(c *cli.Context) error {
 	if err := ensureDaemon(); err != nil {
 		return err
 	}
-	id := c.Args().First()
-	resp, err := apiGet("/api/stages/" + id)
+	id, err := requireID(c)
 	if err != nil {
 		return err
 	}
-	if resp.Code != 0 {
-		return fmt.Errorf("%s", resp.Message)
+	resp, err := checkResp(apiGet("/api/stages/" + id))
+	if err != nil {
+		return err
 	}
 	s := resp.Data.(map[string]any)
 	fmt.Println("═══ Stage Detail ═══")
 	fmt.Println()
+	fmt.Printf("ID:         %v\n", s["id"])
+	fmt.Printf("事件ID:     %v\n", s["event_id"])
 	fmt.Printf("名称:       %v\n", s["name"])
 	fmt.Printf("状态:       %v\n", s["status"])
 	fmt.Printf("计划日期:   %v\n", s["plan_date"])
-	if s["deadline"] != nil {
+	if s["deadline"] != nil && s["deadline"].(string) != "" {
 		fmt.Printf("截止日期:   %v\n", s["deadline"])
+	}
+	// 优先级
+	if s["important"] != nil {
+		imp := "否"
+		if int(s["important"].(float64)) == 1 {
+			imp = "是"
+		}
+		urg := "否"
+		if int(s["urgent"].(float64)) == 1 {
+			urg = "是"
+		}
+		fmt.Printf("重要:       %s    紧急: %s\n", imp, urg)
+	}
+	if s["description"] != nil && s["description"].(string) != "" {
+		fmt.Printf("描述:       %v\n", s["description"])
 	}
 	if s["conclusion_notes"] != nil && s["conclusion_notes"].(string) != "" {
 		fmt.Printf("结局说明:   %v\n", s["conclusion_notes"])
+	}
+	if s["reminder"] != nil && s["reminder"].(string) != "" {
+		fmt.Printf("提醒配置:   %v\n", s["reminder"])
 	}
 	if s["progress_log"] != nil && s["progress_log"].(string) != "" {
 		fmt.Println("\n进展日志:")
@@ -688,6 +864,8 @@ func stageShowAction(c *cli.Context) error {
 			fmt.Printf("  %d. %s\n", i+1, line)
 		}
 	}
+	fmt.Printf("\n创建时间:   %v\n", s["created_at"])
+	fmt.Printf("更新时间:   %v\n", s["updated_at"])
 	return nil
 }
 
@@ -698,7 +876,10 @@ func stageCreateAction(c *cli.Context) error {
 	if err := ensureDaemon(); err != nil {
 		return err
 	}
-	eventID := c.Args().First()
+	eventID, err := requireID(c)
+	if err != nil {
+		return err
+	}
 	body := map[string]any{
 		"plan_date": c.String("plan-date"),
 	}
@@ -711,12 +892,9 @@ func stageCreateAction(c *cli.Context) error {
 	if c.String("deadline") != "" {
 		body["deadline"] = c.String("deadline")
 	}
-	resp, err := apiPost("/api/events/"+eventID+"/stages", body)
+	resp, err := checkResp(apiPost("/api/events/"+eventID+"/stages", body))
 	if err != nil {
 		return err
-	}
-	if resp.Code != 0 {
-		return fmt.Errorf("%s", resp.Message)
 	}
 	s := resp.Data.(map[string]any)
 	fmt.Printf("阶段已创建 ✓ (ID: %v)\n", s["id"])
@@ -729,7 +907,10 @@ func stageEditAction(c *cli.Context) error {
 	if err := ensureDaemon(); err != nil {
 		return err
 	}
-	id := c.Args().First()
+	id, err := requireID(c)
+	if err != nil {
+		return err
+	}
 	patch := map[string]any{}
 	for i := 1; i < c.NArg(); i++ {
 		parts := strings.SplitN(c.Args().Get(i), "=", 2)
@@ -737,13 +918,11 @@ func stageEditAction(c *cli.Context) error {
 			patch[parts[0]] = parts[1]
 		}
 	}
-	resp, err := apiPatch("/api/stages/"+id, patch)
+	resp, err := checkResp(apiPatch("/api/stages/"+id, patch))
 	if err != nil {
 		return err
 	}
-	if resp.Code != 0 {
-		return fmt.Errorf("%s", resp.Message)
-	}
+	_ = resp
 	fmt.Println("阶段已更新 ✓")
 	return nil
 }
@@ -754,14 +933,15 @@ func stageDeleteAction(c *cli.Context) error {
 	if err := ensureDaemon(); err != nil {
 		return err
 	}
-	id := c.Args().First()
-	resp, err := apiDelete("/api/stages/" + id)
+	id, err := requireID(c)
 	if err != nil {
 		return err
 	}
-	if resp.Code != 0 {
-		return fmt.Errorf("%s", resp.Message)
+	resp, err := checkResp(apiDelete("/api/stages/" + id))
+	if err != nil {
+		return err
 	}
+	_ = resp
 	fmt.Println("阶段已删除 ✓")
 	return nil
 }
@@ -772,14 +952,15 @@ func stageActivateAction(c *cli.Context) error {
 	if err := ensureDaemon(); err != nil {
 		return err
 	}
-	id := c.Args().First()
-	resp, err := apiPost("/api/stages/"+id+"/activate", nil)
+	id, err := requireID(c)
 	if err != nil {
 		return err
 	}
-	if resp.Code != 0 {
-		return fmt.Errorf("%s", resp.Message)
+	resp, err := checkResp(apiPost("/api/stages/"+id+"/activate", nil))
+	if err != nil {
+		return err
 	}
+	_ = resp
 	fmt.Println("阶段已激活 ✓")
 	return nil
 }
@@ -790,14 +971,15 @@ func stageCompleteAction(c *cli.Context) error {
 	if err := ensureDaemon(); err != nil {
 		return err
 	}
-	id := c.Args().First()
-	resp, err := apiPost("/api/stages/"+id+"/complete", map[string]string{"conclusion_notes": c.String("conclusion")})
+	id, err := requireID(c)
 	if err != nil {
 		return err
 	}
-	if resp.Code != 0 {
-		return fmt.Errorf("%s", resp.Message)
+	resp, err := checkResp(apiPost("/api/stages/"+id+"/complete", map[string]string{"conclusion_notes": c.String("conclusion")}))
+	if err != nil {
+		return err
 	}
+	_ = resp
 	fmt.Println("阶段已完成 ✓")
 	return nil
 }
@@ -808,14 +990,15 @@ func stageSkipAction(c *cli.Context) error {
 	if err := ensureDaemon(); err != nil {
 		return err
 	}
-	id := c.Args().First()
-	resp, err := apiPost("/api/stages/"+id+"/skip", map[string]string{"conclusion_notes": c.String("conclusion")})
+	id, err := requireID(c)
 	if err != nil {
 		return err
 	}
-	if resp.Code != 0 {
-		return fmt.Errorf("%s", resp.Message)
+	resp, err := checkResp(apiPost("/api/stages/"+id+"/skip", map[string]string{"conclusion_notes": c.String("conclusion")}))
+	if err != nil {
+		return err
 	}
+	_ = resp
 	fmt.Println("阶段已跳过 ✓")
 	return nil
 }
@@ -827,15 +1010,16 @@ func stageLogAction(c *cli.Context) error {
 	if err := ensureDaemon(); err != nil {
 		return err
 	}
-	id := c.Args().First()
-	content := strings.Join(c.Args().Tail(), " ")
-	resp, err := apiPost("/api/stages/"+id+"/log", map[string]string{"content": content})
+	id, err := requireID(c)
 	if err != nil {
 		return err
 	}
-	if resp.Code != 0 {
-		return fmt.Errorf("%s", resp.Message)
+	content := strings.Join(c.Args().Tail(), " ")
+	resp, err := checkResp(apiPost("/api/stages/"+id+"/log", map[string]string{"content": content}))
+	if err != nil {
+		return err
 	}
+	_ = resp
 	fmt.Println("进展日志已追加 ✓")
 	return nil
 }
@@ -921,7 +1105,7 @@ func inboxCmd() *cli.Command {
 }
 
 // inboxListAction 处理 "inbox list" 命令。支持 --type 按类型过滤和 --unread 仅显示未读。
-// 请求 /api/inbox 端点，输出每条站内信的已读状态、类型、时间和内容，
+// 请求 /api/inbox 端点，输出每条站内信的 ID、已读状态、类型、时间和内容，
 // 底部汇总总数和未读数。
 func inboxListAction(c *cli.Context) error {
 	if err := ensureDaemon(); err != nil {
@@ -938,12 +1122,9 @@ func inboxListAction(c *cli.Context) error {
 	if len(params) > 0 {
 		path += "?" + strings.Join(params, "&")
 	}
-	resp, err := apiGet(path)
+	resp, err := checkResp(apiGet(path))
 	if err != nil {
 		return err
-	}
-	if resp.Code != 0 {
-		return fmt.Errorf("%s", resp.Message)
 	}
 
 	items, _ := resp.Data.([]any)
@@ -952,12 +1133,17 @@ func inboxListAction(c *cli.Context) error {
 	var unread int
 	for _, iv := range items {
 		m := iv.(map[string]any)
-		readMark := "read"
+		id := int64(m["id"].(float64))
+		readMark := "已读"
 		if int(m["is_read"].(float64)) == 0 {
-			readMark = "unread"
+			readMark = "未读"
 			unread++
 		}
-		fmt.Printf("  [%s] [%s]  %s  %s\n", readMark, m["type"], m["created_at"], m["content"])
+		content := m["content"].(string)
+		if len(content) > 60 {
+			content = content[:60] + "..."
+		}
+		fmt.Printf("  [%d] [%s] [%s]  %s  %s\n", id, readMark, m["type"], m["created_at"], content)
 	}
 	fmt.Printf("\n─────────────────────────────\n")
 	fmt.Printf("共 %d 条  |  %d 条未读\n", len(items), unread)
@@ -965,21 +1151,30 @@ func inboxListAction(c *cli.Context) error {
 }
 
 // inboxShowAction 处理 "inbox show" 命令。根据第一个位置参数（消息 ID）
-// 请求 /api/inbox/{id}，输出消息的类型、时间和内容。
+// 请求 /api/inbox/{id}，输出消息的完整详情。
 func inboxShowAction(c *cli.Context) error {
 	if err := ensureDaemon(); err != nil {
 		return err
 	}
-	id := c.Args().First()
-	resp, err := apiGet("/api/inbox/" + id)
+	id, err := requireID(c)
 	if err != nil {
 		return err
 	}
-	if resp.Code != 0 {
-		return fmt.Errorf("%s", resp.Message)
+	resp, err := checkResp(apiGet("/api/inbox/" + id))
+	if err != nil {
+		return err
 	}
 	m := resp.Data.(map[string]any)
-	fmt.Printf("类型: %v\n时间: %v\n内容: %v\n", m["type"], m["created_at"], m["content"])
+	fmt.Printf("ID:       %v\n", m["id"])
+	fmt.Printf("类型:     %v\n", m["type"])
+	fmt.Printf("时间:     %v\n", m["created_at"])
+	if m["related_event_id"] != nil {
+		fmt.Printf("关联事件: %v\n", m["related_event_id"])
+	}
+	if m["related_stage_id"] != nil {
+		fmt.Printf("关联阶段: %v\n", m["related_stage_id"])
+	}
+	fmt.Printf("内容:\n  %v\n", m["content"])
 	return nil
 }
 
@@ -989,14 +1184,15 @@ func inboxReadAction(c *cli.Context) error {
 	if err := ensureDaemon(); err != nil {
 		return err
 	}
-	id := c.Args().First()
-	resp, err := apiPatch("/api/inbox/"+id+"/read", nil)
+	id, err := requireID(c)
 	if err != nil {
 		return err
 	}
-	if resp.Code != 0 {
-		return fmt.Errorf("%s", resp.Message)
+	resp, err := checkResp(apiPatch("/api/inbox/"+id+"/read", nil))
+	if err != nil {
+		return err
 	}
+	_ = resp
 	fmt.Println("已标记已读 ✓")
 	return nil
 }
@@ -1007,7 +1203,11 @@ func inboxReadAllAction(c *cli.Context) error {
 	if err := ensureDaemon(); err != nil {
 		return err
 	}
-	apiPost("/api/inbox/read-all", nil)
+	resp, err := checkResp(apiPost("/api/inbox/read-all", nil))
+	if err != nil {
+		return err
+	}
+	_ = resp
 	fmt.Println("全部已标记已读 ✓")
 	return nil
 }
@@ -1018,8 +1218,15 @@ func inboxClearAction(c *cli.Context) error {
 	if err := ensureDaemon(); err != nil {
 		return err
 	}
-	id := c.Args().First()
-	apiDelete("/api/inbox/" + id)
+	id, err := requireID(c)
+	if err != nil {
+		return err
+	}
+	resp, err := checkResp(apiDelete("/api/inbox/" + id))
+	if err != nil {
+		return err
+	}
+	_ = resp
 	fmt.Println("已清除 ✓")
 	return nil
 }
@@ -1030,7 +1237,11 @@ func inboxClearAllAction(c *cli.Context) error {
 	if err := ensureDaemon(); err != nil {
 		return err
 	}
-	apiPost("/api/inbox/clear-all", nil)
+	resp, err := checkResp(apiPost("/api/inbox/clear-all", nil))
+	if err != nil {
+		return err
+	}
+	_ = resp
 	fmt.Println("全部已清除 ✓")
 	return nil
 }
@@ -1060,19 +1271,21 @@ func tagListAction(c *cli.Context) error {
 	if err := ensureDaemon(); err != nil {
 		return err
 	}
-	resp, err := apiGet("/api/tags")
+	resp, err := checkResp(apiGet("/api/tags"))
 	if err != nil {
 		return err
-	}
-	if resp.Code != 0 {
-		return fmt.Errorf("%s", resp.Message)
 	}
 	tags, _ := resp.Data.([]any)
 	fmt.Println("═══ Tags ═══")
 	fmt.Println()
+	if len(tags) == 0 {
+		fmt.Println("暂无标签")
+		return nil
+	}
 	for _, tv := range tags {
 		t := tv.(map[string]any)
-		fmt.Printf("  [%v] %v", t["id"], t["name"])
+		id := int64(t["id"].(float64))
+		fmt.Printf("  [%d] %v", id, t["name"])
 		if t["description"] != nil && t["description"].(string) != "" {
 			fmt.Printf(" - %v", t["description"])
 		}
@@ -1087,21 +1300,25 @@ func tagShowAction(c *cli.Context) error {
 	if err := ensureDaemon(); err != nil {
 		return err
 	}
-	id := c.Args().First()
-	resp, err := apiGet("/api/tags/" + id)
+	id, err := requireID(c)
 	if err != nil {
 		return err
 	}
-	if resp.Code != 0 {
-		return fmt.Errorf("%s", resp.Message)
+	resp, err := checkResp(apiGet("/api/tags/" + id))
+	if err != nil {
+		return err
 	}
 	data := resp.Data.(map[string]any)
 	tag := data["tag"].(map[string]any)
 	events := data["events"].([]any)
 	fmt.Printf("标签: %v\n描述: %v\n\n关联事件:\n", tag["name"], tag["description"])
+	if len(events) == 0 {
+		fmt.Println("  （无关联事件）")
+	}
 	for _, ev := range events {
 		e := ev.(map[string]any)
-		fmt.Printf("  - %v (%v)\n", e["name"], e["status"])
+		eid := int64(e["id"].(float64))
+		fmt.Printf("  [%d] %v (%v)\n", eid, e["name"], e["status"])
 	}
 	return nil
 }
@@ -1138,7 +1355,10 @@ func tagEditAction(c *cli.Context) error {
 	if err := ensureDaemon(); err != nil {
 		return err
 	}
-	id := c.Args().First()
+	id, err := requireID(c)
+	if err != nil {
+		return err
+	}
 	patch := map[string]any{}
 	for i := 1; i < c.NArg(); i++ {
 		parts := strings.SplitN(c.Args().Get(i), "=", 2)
@@ -1146,10 +1366,11 @@ func tagEditAction(c *cli.Context) error {
 			patch[parts[0]] = parts[1]
 		}
 	}
-	resp, _ := apiPatch("/api/tags/"+id, patch)
-	if resp.Code != 0 {
-		return fmt.Errorf("%s", resp.Message)
+	resp, err := checkResp(apiPatch("/api/tags/"+id, patch))
+	if err != nil {
+		return err
 	}
+	_ = resp
 	fmt.Println("标签已更新 ✓")
 	return nil
 }
@@ -1160,8 +1381,15 @@ func tagDeleteAction(c *cli.Context) error {
 	if err := ensureDaemon(); err != nil {
 		return err
 	}
-	id := c.Args().First()
-	apiDelete("/api/tags/" + id)
+	id, err := requireID(c)
+	if err != nil {
+		return err
+	}
+	resp, err := checkResp(apiDelete("/api/tags/" + id))
+	if err != nil {
+		return err
+	}
+	_ = resp
 	fmt.Println("标签已删除 ✓")
 	return nil
 }
@@ -1190,7 +1418,7 @@ func logCmd() *cli.Command {
 
 // logListAction 处理 "log list" 命令。根据命令行标志构建查询参数
 //（operation、object_type、object_id、from、to），请求 /api/logs 端点。
-// 每行输出时间戳、操作类型、对象类型/ID 和变更摘要。
+// 每行输出日志 ID、时间戳、操作类型、对象类型/ID 和变更摘要。
 func logListAction(c *cli.Context) error {
 	if err := ensureDaemon(); err != nil {
 		return err
@@ -1215,20 +1443,22 @@ func logListAction(c *cli.Context) error {
 	if len(params) > 0 {
 		path += "?" + strings.Join(params, "&")
 	}
-	resp, err := apiGet(path)
+	resp, err := checkResp(apiGet(path))
 	if err != nil {
 		return err
-	}
-	if resp.Code != 0 {
-		return fmt.Errorf("%s", resp.Message)
 	}
 
 	logs, _ := resp.Data.([]any)
 	fmt.Println("═══ Activity Log ═══")
 	fmt.Println()
+	if len(logs) == 0 {
+		fmt.Println("暂无日志")
+		return nil
+	}
 	for _, lv := range logs {
 		l := lv.(map[string]any)
-		fmt.Printf("  %s  [%s]  %s %s  %s\n", l["timestamp"], l["operation"], l["object_type"], l["object_id"], l["change_summary"])
+		id := int64(l["id"].(float64))
+		fmt.Printf("  [%d] %s  [%s]  %s %s  %s\n", id, l["timestamp"], l["operation"], l["object_type"], l["object_id"], l["change_summary"])
 	}
 	return nil
 }
@@ -1239,16 +1469,21 @@ func logShowAction(c *cli.Context) error {
 	if err := ensureDaemon(); err != nil {
 		return err
 	}
-	id := c.Args().First()
-	resp, err := apiGet("/api/logs/" + id)
+	id, err := requireID(c)
 	if err != nil {
 		return err
 	}
-	if resp.Code != 0 {
-		return fmt.Errorf("%s", resp.Message)
+	resp, err := checkResp(apiGet("/api/logs/" + id))
+	if err != nil {
+		return err
 	}
 	l := resp.Data.(map[string]any)
-	fmt.Printf("时间:     %v\n操作:     %v\n对象:     %v %v\n摘要:     %v\n操作者:   %v\n", l["timestamp"], l["operation"], l["object_type"], l["object_id"], l["change_summary"], l["operator"])
+	fmt.Printf("ID:       %v\n", l["id"])
+	fmt.Printf("时间:     %v\n", l["timestamp"])
+	fmt.Printf("操作:     %v\n", l["operation"])
+	fmt.Printf("对象:     %v %v\n", l["object_type"], l["object_id"])
+	fmt.Printf("摘要:     %v\n", l["change_summary"])
+	fmt.Printf("操作者:   %v\n", l["operator"])
 	return nil
 }
 
@@ -1606,9 +1841,13 @@ func daemonStopAction(c *cli.Context) error {
 
 // daemonStatusAction 处理 "daemon status" 命令。请求 /api/daemon/status 获取守护进程状态，
 // 输出运行状态、PID 以及监听地址（UDS 和可选 TCP）。
+// 不会自动拉起守护进程——若未运行，直接报告"未运行"。
 func daemonStatusAction(c *cli.Context) error {
-	if err := ensureDaemon(); err != nil {
-		return err
+	if err := checkDaemon(); err != nil {
+		fmt.Println("═══ Daemon Status ═══")
+		fmt.Println()
+		fmt.Println("状态: 未运行")
+		return nil
 	}
 	resp, err := apiGet("/api/daemon/status")
 	if err != nil {

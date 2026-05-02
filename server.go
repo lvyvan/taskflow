@@ -1,10 +1,10 @@
-// Package main implements the TaskFlow daemon HTTP server.
+// Package main 实现 TaskFlow 守护进程 HTTP 服务器。
 //
-// The server exposes a RESTful JSON API for managing events, stages, tags,
-// inbox messages, activity logs, configuration, and dashboard data. It listens
-// on both a Unix Domain Socket (UDS) for local CLI access and an optional TCP
-// listener for HTTP clients. All endpoints return a standard APIResponse envelope
-// with code, message, and data fields.
+// 服务器暴露 RESTful JSON API，用于管理事件、阶段、标签、
+// 站内信、活动日志、配置和仪表盘数据。同时监听
+// Unix Domain Socket（UDS）供本地 CLI 访问，以及可选的 TCP
+// 监听器供 HTTP 客户端使用。所有端点返回标准 APIResponse 信封，
+// 包含 code、message 和 data 字段。
 package main
 
 import (
@@ -20,31 +20,30 @@ import (
 	"time"
 )
 
-// Server is the HTTP application server that handles all API requests for the
-// TaskFlow daemon. It holds references to the data store, configuration,
-// scheduler, and provides both UDS and TCP listeners. The quitCh channel is
-// used to signal the daemon to exit gracefully.
+// Server 是 HTTP 应用服务器，处理 TaskFlow 守护进程的所有 API 请求。
+// 持有数据存储、配置、调度器的引用，
+// 并提供 UDS 和 TCP 监听器。quitCh 通道用于通知守护进程优雅退出。
 type Server struct {
-	// store provides data persistence and business logic operations.
+	// store 提供数据持久化和业务逻辑操作。
 	store *Store
-	// config holds the runtime configuration for the application.
+	// config 持有应用的运行时配置。
 	config *Config
-	// scheduler manages timed tasks and reminders.
+	// scheduler 管理定时任务和提醒。
 	scheduler *Scheduler
-	// udsServer is the HTTP server bound to the Unix Domain Socket.
+	// udsServer 是绑定到 Unix Domain Socket 的 HTTP 服务器。
 	udsServer *http.Server
-	// tcpServer is the optional HTTP server bound to a TCP address.
+	// tcpServer 是可选的绑定到 TCP 地址的 HTTP 服务器。
 	tcpServer *http.Server
-	// logger is the structured JSON logger used throughout the server.
+	// logger 是服务器中使用的结构化 JSON 日志记录器。
 	logger *slog.Logger
-	// quitCh is closed when the daemon should exit gracefully.
+	// quitCh 在守护进程应优雅退出时关闭。
 	quitCh chan struct{}
 }
 
-// NewServer creates a new Server instance with the given store, config, and
-// scheduler. It configures a structured JSON logger whose level is determined
-// by config.Daemon.LogLevel (one of "debug", "warn", "error"; defaults to
-// info level for any other value). The logger writes to stderr.
+// NewServer 使用给定的 store、config 和 scheduler 创建新的 Server 实例。
+// 配置结构化 JSON 日志记录器，日志级别由 config.Daemon.LogLevel 决定
+// （可选 "debug"、"warn"、"error"；其他值默认 info 级别）。
+// 日志输出到 stderr。
 func NewServer(store *Store, config *Config, scheduler *Scheduler) *Server {
 	level := slog.LevelInfo
 	switch config.Daemon.LogLevel {
@@ -66,37 +65,35 @@ func NewServer(store *Store, config *Config, scheduler *Scheduler) *Server {
 	}
 }
 
-// APIResponse is the standard JSON envelope returned by all API endpoints.
-// Code 0 indicates success; non-zero codes indicate errors. Data holds the
-// response payload (nil for errors or empty responses).
+// APIResponse 是所有 API 端点返回的标准 JSON 信封。
+// Code 为 0 表示成功；非零表示错误。Data 持有响应载荷
+// （错误或空响应时为 nil）。
 type APIResponse struct {
 	Code    int    `json:"code"`
 	Message string `json:"message"`
 	Data    any    `json:"data"`
 }
 
-// apiOK returns a successful APIResponse with the given data payload and a
-// default success message "操作成功".
+// apiOK 返回成功的 APIResponse，包含给定的数据载荷和默认成功消息 "操作成功"。
 func apiOK(data any) APIResponse {
 	return APIResponse{Code: 0, Message: "操作成功", Data: data}
 }
 
-// apiError returns an error APIResponse with the given error code and message.
-// The data field is always nil for error responses.
+// apiError 返回错误的 APIResponse，包含给定的错误代码和消息。
+// 错误响应的 data 字段始终为 nil。
 func apiError(code int, msg string) APIResponse {
 	return APIResponse{Code: code, Message: msg, Data: nil}
 }
 
-// Start starts both the UDS and optional TCP HTTP listeners. The UDS listener
-// always starts and binds to the socket path from config.ResolvedSocketPath()
-// with 0600 permissions for security. If config.Daemon.HTTPEnabled is true, a
-// TCP listener is also started on the configured host and port. Both listeners
-// share the same request mux built by buildMux. Each listener runs in its own
-// goroutine and logs startup and error information.
+// Start 启动 UDS 和可选的 TCP HTTP 监听器。UDS 监听器始终启动，
+// 绑定到 config.ResolvedSocketPath() 的 socket 路径，权限 0600。
+// 若 config.Daemon.HTTPEnabled 为 true，同时在配置的主机和端口
+// 启动 TCP 监听器。两个监听器共享由 buildMux 构建的请求复用器。
+// 每个监听器在独立的 goroutine 中运行，记录启动和错误信息。
 func (s *Server) Start() error {
 	mux := s.buildMux()
 
-	// UDS listener — always enabled for local CLI communication.
+	// UDS 监听器——始终启用，用于本地 CLI 通信。
 	socketPath := s.config.ResolvedSocketPath()
 	os.Remove(socketPath)
 	udsListener, err := net.Listen("unix", socketPath)
@@ -113,7 +110,7 @@ func (s *Server) Start() error {
 		}
 	}()
 
-	// TCP listener — optional, controlled by config.Daemon.HTTPEnabled.
+	// TCP 监听器——可选，由 config.Daemon.HTTPEnabled 控制。
 	if s.config.Daemon.HTTPEnabled {
 		addr := fmt.Sprintf("%s:%d", s.config.Daemon.HTTPHost, s.config.Daemon.HTTPPort)
 		s.tcpServer = &http.Server{Addr: addr, Handler: mux}
@@ -128,10 +125,9 @@ func (s *Server) Start() error {
 	return nil
 }
 
-// Stop gracefully shuts down both UDS and TCP HTTP servers using a 10-second
-// timeout. After the servers are stopped, it removes the Unix socket file and
-// the PID file to clean up. This method should be called once during daemon
-// shutdown.
+// Stop 优雅关闭 UDS 和 TCP HTTP 服务器，超时时间为 10 秒。
+// 服务器停止后，移除 Unix socket 文件和 PID 文件以清理资源。
+// 此方法应在守护进程关闭时调用一次。
 func (s *Server) Stop() {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -146,35 +142,35 @@ func (s *Server) Stop() {
 	s.logger.Info("服务器已停止")
 }
 
-// QuitChan returns a receive-only channel that is closed when the daemon should
-// exit. Callers (typically the daemon run loop) should select on this channel
-// to detect shutdown signals initiated by the /api/daemon/stop endpoint.
+// QuitChan 返回一个只读通道，当守护进程应退出时关闭。
+// 调用者（通常是守护进程主循环）应监听此通道
+// 以检测由 /api/daemon/stop 端点发起的关闭信号。
 func (s *Server) QuitChan() <-chan struct{} {
 	return s.quitCh
 }
 
-// buildMux constructs and returns the http.ServeMux with all API route
-// registrations. Routes are organized into the following groups:
-//   - Health & daemon management: /health, /api/daemon/*
-//   - Events CRUD and lifecycle: /api/events/*
-//   - Stages CRUD and lifecycle: /api/stages/*, /api/events/{id}/stages
-//   - Tags CRUD: /api/tags/*
-//   - Inbox messages: /api/inbox/*
-//   - Activity logs: /api/logs/*
-//   - Configuration: /api/config
-//   - Data export (JSON/CSV/Markdown): /api/export/*
-//   - Dashboard aggregates: /api/dashboard/*
+// buildMux 构建并返回包含所有 API 路由注册的 http.ServeMux。
+// 路由按以下分组组织：
+//   - 健康检查和守护进程管理：/health、/api/daemon/*
+//   - 事件 CRUD 和生命周期：/api/events/*
+//   - 阶段 CRUD 和生命周期：/api/stages/*、/api/events/{id}/stages
+//   - 标签 CRUD：/api/tags/*
+//   - 站内信：/api/inbox/*
+//   - 活动日志：/api/logs/*
+//   - 配置：/api/config
+//   - 数据导出（JSON/CSV/Markdown）：/api/export/*
+//   - 仪表盘聚合：/api/dashboard/*
 //
-// All routes use Go 1.22+ method-pattern routing (e.g. "GET /path").
+// 所有路由使用 Go 1.22+ 的方法模式路由（如 "GET /path"）。
 func (s *Server) buildMux() *http.ServeMux {
 	mux := http.NewServeMux()
 
-	// Health and daemon management endpoints.
+	// 健康检查和守护进程管理端点。
 	mux.HandleFunc("GET /health", s.handleHealth)
 	mux.HandleFunc("GET /api/daemon/status", s.handleDaemonStatus)
 	mux.HandleFunc("POST /api/daemon/stop", s.handleDaemonStop)
 
-	// Event CRUD and lifecycle state transitions.
+	// 事件 CRUD 和生命周期状态转换。
 	mux.HandleFunc("GET /api/events", s.handleListEvents)
 	mux.HandleFunc("POST /api/events", s.handleCreateEvent)
 	mux.HandleFunc("GET /api/events/{id}", s.handleGetEvent)
@@ -188,7 +184,7 @@ func (s *Server) buildMux() *http.ServeMux {
 	mux.HandleFunc("POST /api/events/{id}/jump", s.handleEventJump)
 	mux.HandleFunc("POST /api/events/{id}/links", s.handleEventLinks)
 
-	// Stage CRUD and lifecycle operations under events or directly by stage ID.
+	// 阶段 CRUD 和生命周期操作，支持通过事件 ID 或阶段 ID 访问。
 	mux.HandleFunc("GET /api/events/{id}/stages", s.handleListStages)
 	mux.HandleFunc("POST /api/events/{id}/stages", s.handleCreateStage)
 	mux.HandleFunc("GET /api/stages/{id}", s.handleGetStage)
@@ -199,14 +195,14 @@ func (s *Server) buildMux() *http.ServeMux {
 	mux.HandleFunc("POST /api/stages/{id}/skip", s.handleSkipStage)
 	mux.HandleFunc("POST /api/stages/{id}/log", s.handleStageLog)
 
-	// Tag CRUD endpoints.
+	// 标签 CRUD 端点。
 	mux.HandleFunc("GET /api/tags", s.handleListTags)
 	mux.HandleFunc("POST /api/tags", s.handleCreateTag)
 	mux.HandleFunc("GET /api/tags/{id}", s.handleGetTag)
 	mux.HandleFunc("PATCH /api/tags/{id}", s.handleUpdateTag)
 	mux.HandleFunc("DELETE /api/tags/{id}", s.handleDeleteTag)
 
-	// Inbox message endpoints for listing, reading, and clearing.
+	// 站内信端点：列表、已读和清除。
 	mux.HandleFunc("GET /api/inbox", s.handleListInbox)
 	mux.HandleFunc("GET /api/inbox/{id}", s.handleGetInbox)
 	mux.HandleFunc("PATCH /api/inbox/{id}/read", s.handleReadInbox)
@@ -214,15 +210,15 @@ func (s *Server) buildMux() *http.ServeMux {
 	mux.HandleFunc("DELETE /api/inbox/{id}", s.handleClearInbox)
 	mux.HandleFunc("POST /api/inbox/clear-all", s.handleClearAllInbox)
 
-	// Activity log query endpoints.
+	// 活动日志查询端点。
 	mux.HandleFunc("GET /api/logs", s.handleListLogs)
 	mux.HandleFunc("GET /api/logs/{id}", s.handleGetLog)
 
-	// Configuration read and update endpoints.
+	// 配置读取和更新端点。
 	mux.HandleFunc("GET /api/config", s.handleGetConfig)
 	mux.HandleFunc("PATCH /api/config", s.handleUpdateConfig)
 
-	// Data export endpoints supporting JSON, CSV, and Markdown formats.
+	// 数据导出端点，支持 JSON、CSV 和 Markdown 格式。
 	mux.HandleFunc("GET /api/export/events/{id}", s.handleExportEvent)
 	mux.HandleFunc("GET /api/export/events", s.handleExportEvents)
 	mux.HandleFunc("GET /api/export/stages/{event_id}", s.handleExportStages)
@@ -230,7 +226,7 @@ func (s *Server) buildMux() *http.ServeMux {
 	mux.HandleFunc("GET /api/export/log", s.handleExportLog)
 	mux.HandleFunc("GET /api/export/tags", s.handleExportTags)
 
-	// Dashboard aggregate data endpoints.
+	// 仪表盘聚合数据端点。
 	mux.HandleFunc("GET /api/dashboard/today", s.handleDashboardToday)
 	mux.HandleFunc("GET /api/dashboard/quadrant", s.handleDashboardQuadrant)
 	mux.HandleFunc("GET /api/dashboard/progress", s.handleDashboardProgress)
@@ -238,35 +234,32 @@ func (s *Server) buildMux() *http.ServeMux {
 	return mux
 }
 
-// --- Helper ---
+// --- 辅助函数 ---
 
-// writeJSON serializes the given APIResponse as JSON and writes it to the
-// HTTP response with the specified status code. It sets the Content-Type
-// header to "application/json".
+// writeJSON 将给定的 APIResponse 序列化为 JSON 并写入 HTTP 响应，
+// 使用指定的状态码。设置 Content-Type 为 "application/json"。
 func (s *Server) writeJSON(w http.ResponseWriter, code int, resp APIResponse) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(code)
 	json.NewEncoder(w).Encode(resp)
 }
 
-// getID extracts the {id} path parameter from the request and parses it as
-// an int64. Returns an error if the path value is missing or not a valid integer.
+// getID 从请求中提取 {id} 路径参数并解析为 int64。
+// 路径值缺失或非有效整数时返回错误。
 func (s *Server) getID(r *http.Request) (int64, error) {
 	return strconv.ParseInt(r.PathValue("id"), 10, 64)
 }
 
-// decodeJSON reads and decodes the request body into the given value v.
-// It limits the request body to 1MB using http.MaxBytesReader to prevent
-// out-of-memory attacks from oversized payloads.
+// decodeJSON 读取请求体并解码为给定值 v。
+// 使用 http.MaxBytesReader 将请求体限制为 1MB 以防止内存耗尽攻击。
 func decodeJSON(r *http.Request, v any) error {
-	// Limit request body to 1MB to prevent OOM attacks
+	// 限制请求体为 1MB 以防止 OOM 攻击
 	r.Body = http.MaxBytesReader(nil, r.Body, 1<<20) // 1MB
 	return json.NewDecoder(r.Body).Decode(v)
 }
 
-// isValidDate checks if a string is a valid date in "YYYY-MM-DD" format.
-// It returns false for strings that are not exactly 10 characters long or
-// that cannot be parsed by time.Parse.
+// isValidDate 检查字符串是否为 "YYYY-MM-DD" 格式的有效日期。
+// 对长度不为 10 或 time.Parse 无法解析的字符串返回 false。
 func isValidDate(s string) bool {
 	if len(s) != 10 {
 		return false
@@ -275,18 +268,18 @@ func isValidDate(s string) bool {
 	return err == nil
 }
 
-// --- Handlers ---
+// --- 处理器 ---
 
-// handleHealth responds to GET /health with a simple status check. It returns
-// {"code":0,"message":"操作成功","data":{"status":"ok"}} and is used by load
-// balancers and monitoring systems to verify the server is running.
+// handleHealth 响应 GET /health，返回简单的状态检查。
+// 返回 {"code":0,"message":"操作成功","data":{"status":"ok"}}，
+// 供负载均衡器和监控系统验证服务器是否运行。
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	s.writeJSON(w, 200, apiOK(map[string]string{"status": "ok"}))
 }
 
-// handleDaemonStatus responds to GET /api/daemon/status with the current
-// daemon status, including the PID read from the PID file and the current
-// timestamp. This endpoint is used by CLI tools to check daemon health.
+// handleDaemonStatus 响应 GET /api/daemon/status，返回当前守护进程状态，
+// 包括从 PID 文件读取的 PID 和当前时间戳。
+// 此端点供 CLI 工具检查守护进程健康状态。
 func (s *Server) handleDaemonStatus(w http.ResponseWriter, r *http.Request) {
 	pid, _ := os.ReadFile(PIDPath())
 	s.writeJSON(w, 200, apiOK(map[string]any{
@@ -296,24 +289,23 @@ func (s *Server) handleDaemonStatus(w http.ResponseWriter, r *http.Request) {
 	}))
 }
 
-// handleDaemonStop responds to POST /api/daemon/stop with a confirmation
-// message and then initiates a graceful shutdown after a short 100ms delay.
-// The shutdown is signaled by closing the quitCh channel, which the daemon
-// run loop listens on to exit cleanly.
+// handleDaemonStop 响应 POST /api/daemon/stop，返回确认消息，
+// 然后在 100ms 延迟后发起优雅关闭。
+// 关闭通过关闭 quitCh 通道通知，守护进程主循环监听此通道以干净退出。
 func (s *Server) handleDaemonStop(w http.ResponseWriter, r *http.Request) {
 	s.writeJSON(w, 200, apiOK(map[string]string{"message": "正在停止守护进程"}))
 	go func() {
 		time.Sleep(100 * time.Millisecond)
-		close(s.quitCh) // Signal daemonRunAction to exit gracefully
+		close(s.quitCh) // 通知 daemonRunAction 优雅退出
 	}()
 }
 
-// --- Events ---
+// --- 事件 ---
 
-// handleListEvents responds to GET /api/events with a filtered list of events.
-// It supports query parameters for status, category, tag, importance, urgency,
-// date ranges (from/to, deadline_from/deadline_to, plan_from/plan_to),
-// keyword search (q), and overdue duration filtering.
+// handleListEvents 响应 GET /api/events，返回过滤后的事件列表。
+// 支持状态、分类、标签、重要性、紧急性、日期范围
+// （from/to、deadline_from/deadline_to、plan_from/plan_to）、
+// 关键词搜索（q）和超期时长过滤的查询参数。
 func (s *Server) handleListEvents(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	filter := EventFilter{
@@ -344,11 +336,10 @@ func (s *Server) handleListEvents(w http.ResponseWriter, r *http.Request) {
 	s.writeJSON(w, 200, apiOK(events))
 }
 
-// handleCreateEvent responds to POST /api/events by creating a new event.
-// The request body must contain event fields in JSON format. Date fields
-// (plan_start_date, deadline) are validated as YYYY-MM-DD format. The event
-// defaults to the "work" category if none is specified. Tags can be associated
-// by providing an array of tag IDs.
+// handleCreateEvent 响应 POST /api/events，创建新事件。
+// 请求体必须包含 JSON 格式的事件字段。日期字段
+// （plan_start_date、deadline）校验为 YYYY-MM-DD 格式。
+// 未指定分类时默认为 "work"。可通过提供标签 ID 数组关联标签。
 func (s *Server) handleCreateEvent(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Name            string   `json:"name"`
@@ -369,7 +360,7 @@ func (s *Server) handleCreateEvent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Validate date formats
+	// 校验日期格式
 	if req.PlanStartDate != "" && !isValidDate(req.PlanStartDate) {
 		s.writeJSON(w, 400, apiError(400, "无效的计划开始日期格式，应为 YYYY-MM-DD"))
 		return
@@ -416,8 +407,8 @@ func (s *Server) handleCreateEvent(w http.ResponseWriter, r *http.Request) {
 	s.writeJSON(w, 201, apiOK(result))
 }
 
-// handleGetEvent responds to GET /api/events/{id} with the full event details
-// for the given ID. Returns 400 if the ID is invalid.
+// handleGetEvent 响应 GET /api/events/{id}，返回给定 ID 的完整事件详情。
+// ID 无效时返回 400。
 func (s *Server) handleGetEvent(w http.ResponseWriter, r *http.Request) {
 	id, err := s.getID(r)
 	if err != nil {
@@ -432,9 +423,8 @@ func (s *Server) handleGetEvent(w http.ResponseWriter, r *http.Request) {
 	s.writeJSON(w, 200, apiOK(e))
 }
 
-// handleUpdateEvent responds to PATCH /api/events/{id} by applying a partial
-// update (patch) to the specified event. The patch is a JSON object with
-// field-value pairs to update. Returns the updated event on success.
+// handleUpdateEvent 响应 PATCH /api/events/{id}，对指定事件应用部分更新（补丁）。
+// 补丁是包含要更新的字段-值对的 JSON 对象。成功时返回更新后的事件。
 func (s *Server) handleUpdateEvent(w http.ResponseWriter, r *http.Request) {
 	id, err := s.getID(r)
 	if err != nil {
@@ -455,8 +445,7 @@ func (s *Server) handleUpdateEvent(w http.ResponseWriter, r *http.Request) {
 	s.writeJSON(w, 200, apiOK(e))
 }
 
-// handleDeleteEvent responds to DELETE /api/events/{id} by permanently
-// removing the specified event and its associated data.
+// handleDeleteEvent 响应 DELETE /api/events/{id}，永久移除指定事件及其关联数据。
 func (s *Server) handleDeleteEvent(w http.ResponseWriter, r *http.Request) {
 	id, err := s.getID(r)
 	if err != nil {
@@ -471,9 +460,8 @@ func (s *Server) handleDeleteEvent(w http.ResponseWriter, r *http.Request) {
 	s.writeJSON(w, 200, apiOK(nil))
 }
 
-// handleEventStatus responds to POST /api/events/{id}/status by changing the
-// status of the specified event. The new status is provided in the request body
-// as {"status": "..."}.
+// handleEventStatus 响应 POST /api/events/{id}/status，更改指定事件的状态。
+// 新状态在请求体中以 {"status": "..."} 提供。
 func (s *Server) handleEventStatus(w http.ResponseWriter, r *http.Request) {
 	id, err := s.getID(r)
 	if err != nil {
@@ -495,9 +483,8 @@ func (s *Server) handleEventStatus(w http.ResponseWriter, r *http.Request) {
 	s.writeJSON(w, 200, apiOK(nil))
 }
 
-// handleEventReopen responds to POST /api/events/{id}/reopen by reopening a
-// previously completed or abandoned event. An optional new_deadline can be
-// provided to extend the event's deadline.
+// handleEventReopen 响应 POST /api/events/{id}/reopen，重新开放
+// 之前已完成或已放弃的事件。可选提供 new_deadline 延长事件截止日期。
 func (s *Server) handleEventReopen(w http.ResponseWriter, r *http.Request) {
 	id, err := s.getID(r)
 	if err != nil {
@@ -519,9 +506,8 @@ func (s *Server) handleEventReopen(w http.ResponseWriter, r *http.Request) {
 	s.writeJSON(w, 200, apiOK(nil))
 }
 
-// handleEventComplete responds to POST /api/events/{id}/complete by marking
-// the event as completed. Optional conclusion_notes can be provided to record
-// the outcome or summary.
+// handleEventComplete 响应 POST /api/events/{id}/complete，将事件标记为已完成。
+// 可选提供 conclusion_notes 记录结果或摘要。
 func (s *Server) handleEventComplete(w http.ResponseWriter, r *http.Request) {
 	id, _ := s.getID(r)
 	var req struct {
@@ -536,9 +522,8 @@ func (s *Server) handleEventComplete(w http.ResponseWriter, r *http.Request) {
 	s.writeJSON(w, 200, apiOK(nil))
 }
 
-// handleEventAbandon responds to POST /api/events/{id}/abandon by marking the
-// event as abandoned. Optional conclusion_notes can be provided to record the
-// reason for abandonment.
+// handleEventAbandon 响应 POST /api/events/{id}/abandon，将事件标记为已放弃。
+// 可选提供 conclusion_notes 记录放弃原因。
 func (s *Server) handleEventAbandon(w http.ResponseWriter, r *http.Request) {
 	id, _ := s.getID(r)
 	var req struct {
@@ -553,9 +538,8 @@ func (s *Server) handleEventAbandon(w http.ResponseWriter, r *http.Request) {
 	s.writeJSON(w, 200, apiOK(nil))
 }
 
-// handleEventExtend responds to POST /api/events/{id}/extend by extending the
-// event's deadline to a new date. A reason for the extension is required and
-// recorded in the activity log.
+// handleEventExtend 响应 POST /api/events/{id}/extend，延长事件截止日期到新日期。
+// 延期原因为必填项，记录在活动日志中。
 func (s *Server) handleEventExtend(w http.ResponseWriter, r *http.Request) {
 	id, _ := s.getID(r)
 	var req struct {
@@ -571,10 +555,9 @@ func (s *Server) handleEventExtend(w http.ResponseWriter, r *http.Request) {
 	s.writeJSON(w, 200, apiOK(nil))
 }
 
-// handleEventJump responds to POST /api/events/{id}/jump by marking the current
-// event as jumped and optionally creating new target events. The target_ids
-// field specifies existing events to link, or new events can be created. A
-// reason and optional conclusion_notes are recorded.
+// handleEventJump 响应 POST /api/events/{id}/jump，将当前事件标记为已跳转，
+// 并可选创建新的目标事件。target_ids 字段指定要关联的现有事件，
+// 也可创建新事件。记录原因和可选的 conclusion_notes。
 func (s *Server) handleEventJump(w http.ResponseWriter, r *http.Request) {
 	id, _ := s.getID(r)
 	var req struct {
@@ -591,10 +574,9 @@ func (s *Server) handleEventJump(w http.ResponseWriter, r *http.Request) {
 	s.writeJSON(w, 200, apiOK(nil))
 }
 
-// handleEventLinks responds to POST /api/events/{id}/links by adding or
-// removing file/directory links associated with the event. The action field
-// controls the operation ("add" by default, or "remove"). Paths are
-// filesystem paths to link or unlink.
+// handleEventLinks 响应 POST /api/events/{id}/links，添加或移除
+// 与事件关联的文件/目录路径。action 字段控制操作
+// （默认 "add"，或 "remove"）。paths 为要关联或解除关联的文件系统路径。
 func (s *Server) handleEventLinks(w http.ResponseWriter, r *http.Request) {
 	id, _ := s.getID(r)
 	var req struct {
@@ -613,10 +595,10 @@ func (s *Server) handleEventLinks(w http.ResponseWriter, r *http.Request) {
 	s.writeJSON(w, 200, apiOK(nil))
 }
 
-// --- Stages ---
+// --- 阶段 ---
 
-// handleListStages responds to GET /api/events/{id}/stages with all stages
-// belonging to the specified event, ordered by their sequence number.
+// handleListStages 响应 GET /api/events/{id}/stages，返回指定事件的所有阶段，
+// 按序号排列。
 func (s *Server) handleListStages(w http.ResponseWriter, r *http.Request) {
 	id, _ := s.getID(r)
 	stages, appErr := s.store.ListStages(id)
@@ -627,10 +609,9 @@ func (s *Server) handleListStages(w http.ResponseWriter, r *http.Request) {
 	s.writeJSON(w, 200, apiOK(stages))
 }
 
-// handleCreateStage responds to POST /api/events/{id}/stages by creating a new
-// stage within the specified event. The request body includes stage details such
-// as name, description, plan_date, deadline, reminder settings, and importance/
-// urgency flags.
+// handleCreateStage 响应 POST /api/events/{id}/stages，在指定事件中创建新阶段。
+// 请求体包含阶段详情，如名称、描述、plan_date、deadline、提醒设置
+// 以及重要性/紧急性标记。
 func (s *Server) handleCreateStage(w http.ResponseWriter, r *http.Request) {
 	eventID, _ := s.getID(r)
 	var req struct {
@@ -676,8 +657,7 @@ func (s *Server) handleCreateStage(w http.ResponseWriter, r *http.Request) {
 	s.writeJSON(w, 201, apiOK(result))
 }
 
-// handleGetStage responds to GET /api/stages/{id} with the full details of
-// the specified stage.
+// handleGetStage 响应 GET /api/stages/{id}，返回指定阶段的完整详情。
 func (s *Server) handleGetStage(w http.ResponseWriter, r *http.Request) {
 	id, _ := s.getID(r)
 	st, appErr := s.store.GetStage(id)
@@ -688,8 +668,8 @@ func (s *Server) handleGetStage(w http.ResponseWriter, r *http.Request) {
 	s.writeJSON(w, 200, apiOK(st))
 }
 
-// handleUpdateStage responds to PATCH /api/stages/{id} by applying a partial
-// update to the specified stage. Returns the updated stage on success.
+// handleUpdateStage 响应 PATCH /api/stages/{id}，对指定阶段应用部分更新。
+// 成功时返回更新后的阶段。
 func (s *Server) handleUpdateStage(w http.ResponseWriter, r *http.Request) {
 	id, _ := s.getID(r)
 	var patch map[string]any
@@ -703,8 +683,7 @@ func (s *Server) handleUpdateStage(w http.ResponseWriter, r *http.Request) {
 	s.writeJSON(w, 200, apiOK(st))
 }
 
-// handleDeleteStage responds to DELETE /api/stages/{id} by permanently removing
-// the specified stage.
+// handleDeleteStage 响应 DELETE /api/stages/{id}，永久移除指定阶段。
 func (s *Server) handleDeleteStage(w http.ResponseWriter, r *http.Request) {
 	id, _ := s.getID(r)
 	appErr := s.store.DeleteStage(id, s.config.User.Name)
@@ -715,8 +694,8 @@ func (s *Server) handleDeleteStage(w http.ResponseWriter, r *http.Request) {
 	s.writeJSON(w, 200, apiOK(nil))
 }
 
-// handleActivateStage responds to POST /api/stages/{id}/activate by transitioning
-// the stage to "active" status, indicating work on this stage has begun.
+// handleActivateStage 响应 POST /api/stages/{id}/activate，将阶段转为 "active" 状态，
+// 表示此阶段的工作已开始。
 func (s *Server) handleActivateStage(w http.ResponseWriter, r *http.Request) {
 	id, _ := s.getID(r)
 	appErr := s.store.ActivateStage(id, s.config.User.Name)
@@ -727,8 +706,8 @@ func (s *Server) handleActivateStage(w http.ResponseWriter, r *http.Request) {
 	s.writeJSON(w, 200, apiOK(nil))
 }
 
-// handleCompleteStage responds to POST /api/stages/{id}/complete by marking the
-// stage as completed. Optional conclusion_notes record the outcome.
+// handleCompleteStage 响应 POST /api/stages/{id}/complete，将阶段标记为已完成。
+// 可选的 conclusion_notes 记录结果。
 func (s *Server) handleCompleteStage(w http.ResponseWriter, r *http.Request) {
 	id, _ := s.getID(r)
 	var req struct {
@@ -743,8 +722,8 @@ func (s *Server) handleCompleteStage(w http.ResponseWriter, r *http.Request) {
 	s.writeJSON(w, 200, apiOK(nil))
 }
 
-// handleSkipStage responds to POST /api/stages/{id}/skip by marking the stage
-// as skipped. Optional conclusion_notes explain why the stage was skipped.
+// handleSkipStage 响应 POST /api/stages/{id}/skip，将阶段标记为已跳过。
+// 可选的 conclusion_notes 解释跳过原因。
 func (s *Server) handleSkipStage(w http.ResponseWriter, r *http.Request) {
 	id, _ := s.getID(r)
 	var req struct {
@@ -759,8 +738,8 @@ func (s *Server) handleSkipStage(w http.ResponseWriter, r *http.Request) {
 	s.writeJSON(w, 200, apiOK(nil))
 }
 
-// handleStageLog responds to POST /api/stages/{id}/log by appending a progress
-// log entry to the specified stage. The content field contains the log text.
+// handleStageLog 响应 POST /api/stages/{id}/log，向指定阶段追加进展日志条目。
+// content 字段包含日志文本。
 func (s *Server) handleStageLog(w http.ResponseWriter, r *http.Request) {
 	id, _ := s.getID(r)
 	var req struct {
@@ -775,9 +754,9 @@ func (s *Server) handleStageLog(w http.ResponseWriter, r *http.Request) {
 	s.writeJSON(w, 200, apiOK(nil))
 }
 
-// --- Tags ---
+// --- 标签 ---
 
-// handleListTags responds to GET /api/tags with all defined tags.
+// handleListTags 响应 GET /api/tags，返回所有已定义的标签。
 func (s *Server) handleListTags(w http.ResponseWriter, r *http.Request) {
 	tags, appErr := s.store.ListTags()
 	if appErr != nil {
@@ -787,8 +766,7 @@ func (s *Server) handleListTags(w http.ResponseWriter, r *http.Request) {
 	s.writeJSON(w, 200, apiOK(tags))
 }
 
-// handleCreateTag responds to POST /api/tags by creating a new tag with the
-// given name, description, and color.
+// handleCreateTag 响应 POST /api/tags，使用给定的名称、描述和颜色创建新标签。
 func (s *Server) handleCreateTag(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Name        string `json:"name"`
@@ -804,8 +782,7 @@ func (s *Server) handleCreateTag(w http.ResponseWriter, r *http.Request) {
 	s.writeJSON(w, 201, apiOK(tag))
 }
 
-// handleGetTag responds to GET /api/tags/{id} with the tag details and all
-// events associated with that tag.
+// handleGetTag 响应 GET /api/tags/{id}，返回标签详情及与该标签关联的所有事件。
 func (s *Server) handleGetTag(w http.ResponseWriter, r *http.Request) {
 	id, _ := s.getID(r)
 	tag, appErr := s.store.GetTag(id)
@@ -817,9 +794,8 @@ func (s *Server) handleGetTag(w http.ResponseWriter, r *http.Request) {
 	s.writeJSON(w, 200, apiOK(map[string]any{"tag": tag, "events": events}))
 }
 
-// handleUpdateTag responds to PATCH /api/tags/{id} by updating the tag's name,
-// description, and/or color. Uses pointer fields to distinguish between
-// "not provided" and "set to empty string".
+// handleUpdateTag 响应 PATCH /api/tags/{id}，更新标签的名称、描述和/或颜色。
+// 使用指针字段区分"未提供"和"设为空字符串"。
 func (s *Server) handleUpdateTag(w http.ResponseWriter, r *http.Request) {
 	id, _ := s.getID(r)
 	var req struct {
@@ -837,8 +813,7 @@ func (s *Server) handleUpdateTag(w http.ResponseWriter, r *http.Request) {
 	s.writeJSON(w, 200, apiOK(tag))
 }
 
-// handleDeleteTag responds to DELETE /api/tags/{id} by permanently removing
-// the specified tag.
+// handleDeleteTag 响应 DELETE /api/tags/{id}，永久移除指定标签。
 func (s *Server) handleDeleteTag(w http.ResponseWriter, r *http.Request) {
 	id, _ := s.getID(r)
 	appErr := s.store.DeleteTag(id, s.config.User.Name)
@@ -849,11 +824,11 @@ func (s *Server) handleDeleteTag(w http.ResponseWriter, r *http.Request) {
 	s.writeJSON(w, 200, apiOK(nil))
 }
 
-// --- Inbox ---
+// --- 站内信 ---
 
-// handleListInbox responds to GET /api/inbox with inbox messages, optionally
-// filtered by type and unread status. Query parameters: type (message type
-// filter), unread (boolean, "true" to show only unread messages).
+// handleListInbox 响应 GET /api/inbox，返回站内信消息，
+// 可选按类型和未读状态过滤。查询参数：type（消息类型过滤）、
+// unread（布尔值，"true" 仅显示未读消息）。
 func (s *Server) handleListInbox(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	items, appErr := s.store.ListInbox(q.Get("type"), q.Get("unread") == "true")
@@ -864,8 +839,7 @@ func (s *Server) handleListInbox(w http.ResponseWriter, r *http.Request) {
 	s.writeJSON(w, 200, apiOK(items))
 }
 
-// handleGetInbox responds to GET /api/inbox/{id} with the full details of the
-// specified inbox message.
+// handleGetInbox 响应 GET /api/inbox/{id}，返回指定站内信消息的完整详情。
 func (s *Server) handleGetInbox(w http.ResponseWriter, r *http.Request) {
 	id, _ := s.getID(r)
 	item, appErr := s.store.GetInbox(id)
@@ -876,8 +850,7 @@ func (s *Server) handleGetInbox(w http.ResponseWriter, r *http.Request) {
 	s.writeJSON(w, 200, apiOK(item))
 }
 
-// handleReadInbox responds to PATCH /api/inbox/{id}/read by marking the
-// specified inbox message as read.
+// handleReadInbox 响应 PATCH /api/inbox/{id}/read，将指定站内信消息标记为已读。
 func (s *Server) handleReadInbox(w http.ResponseWriter, r *http.Request) {
 	id, _ := s.getID(r)
 	appErr := s.store.ReadInbox(id)
@@ -888,15 +861,13 @@ func (s *Server) handleReadInbox(w http.ResponseWriter, r *http.Request) {
 	s.writeJSON(w, 200, apiOK(nil))
 }
 
-// handleReadAllInbox responds to POST /api/inbox/read-all by marking all
-// unread inbox messages as read in a single operation.
+// handleReadAllInbox 响应 POST /api/inbox/read-all，将所有未读消息一次性标记为已读。
 func (s *Server) handleReadAllInbox(w http.ResponseWriter, r *http.Request) {
 	s.store.ReadAllInbox()
 	s.writeJSON(w, 200, apiOK(nil))
 }
 
-// handleClearInbox responds to DELETE /api/inbox/{id} by permanently removing
-// the specified inbox message.
+// handleClearInbox 响应 DELETE /api/inbox/{id}，永久移除指定站内信消息。
 func (s *Server) handleClearInbox(w http.ResponseWriter, r *http.Request) {
 	id, _ := s.getID(r)
 	appErr := s.store.ClearInbox(id)
@@ -907,17 +878,16 @@ func (s *Server) handleClearInbox(w http.ResponseWriter, r *http.Request) {
 	s.writeJSON(w, 200, apiOK(nil))
 }
 
-// handleClearAllInbox responds to POST /api/inbox/clear-all by permanently
-// removing all inbox messages in a single operation.
+// handleClearAllInbox 响应 POST /api/inbox/clear-all，永久移除所有站内信消息（清空收件箱）。
 func (s *Server) handleClearAllInbox(w http.ResponseWriter, r *http.Request) {
 	s.store.ClearAllInbox()
 	s.writeJSON(w, 200, apiOK(nil))
 }
 
-// --- Logs ---
+// --- 活动日志 ---
 
-// handleListLogs responds to GET /api/logs with activity log entries, optionally
-// filtered by operation type, object type, object ID, and date range (from/to).
+// handleListLogs 响应 GET /api/logs，返回活动日志条目，
+// 可选按操作类型、对象类型、对象 ID 和日期范围（from/to）过滤。
 func (s *Server) handleListLogs(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	filter := LogFilter{
@@ -935,8 +905,7 @@ func (s *Server) handleListLogs(w http.ResponseWriter, r *http.Request) {
 	s.writeJSON(w, 200, apiOK(logs))
 }
 
-// handleGetLog responds to GET /api/logs/{id} with the full details of the
-// specified activity log entry.
+// handleGetLog 响应 GET /api/logs/{id}，返回指定活动日志条目的完整详情。
 func (s *Server) handleGetLog(w http.ResponseWriter, r *http.Request) {
 	id, _ := s.getID(r)
 	log, appErr := s.store.GetActivityLog(id)
@@ -947,21 +916,19 @@ func (s *Server) handleGetLog(w http.ResponseWriter, r *http.Request) {
 	s.writeJSON(w, 200, apiOK(log))
 }
 
-// --- Config ---
+// --- 配置 ---
 
-// handleGetConfig responds to GET /api/config with the current runtime
-// configuration object.
+// handleGetConfig 响应 GET /api/config，返回当前运行时配置对象。
 func (s *Server) handleGetConfig(w http.ResponseWriter, r *http.Request) {
 	s.writeJSON(w, 200, apiOK(s.config))
 }
 
-// handleUpdateConfig responds to PATCH /api/config by applying configuration
-// changes from the request body. Supported keys include user.name,
-// daemon.log_level, daemon.http_port, daemon.http_host (restricted to
-// localhost bindings only: 127.0.0.1, localhost, ::1 for security),
-// daemon.http_enabled, display.no_color, display.date_format, and
-// time_aliases.* for custom time alias mappings. After applying changes,
-// the configuration is persisted to disk via SaveConfig.
+// handleUpdateConfig 响应 PATCH /api/config，从请求体应用配置变更。
+// 支持的键包括 user.name、daemon.log_level、daemon.http_port、
+// daemon.http_host（仅限 localhost 绑定：127.0.0.1、localhost、::1 以确保安全）、
+// daemon.http_enabled、display.no_color、display.date_format，
+// 以及 time_aliases.* 用于自定义时间别名映射。
+// 应用变更后，通过 SaveConfig 将配置持久化到磁盘。
 func (s *Server) handleUpdateConfig(w http.ResponseWriter, r *http.Request) {
 	var patch map[string]any
 	if err := decodeJSON(r, &patch); err != nil {
@@ -981,8 +948,8 @@ func (s *Server) handleUpdateConfig(w http.ResponseWriter, r *http.Request) {
 				s.config.Daemon.HTTPPort = port
 			}
 		case "daemon.http_host":
-			// Security: only allow localhost bindings to prevent unauthorized
-			// network exposure of the daemon API.
+			// 安全性：仅允许 localhost 绑定以防止守护进程 API
+			// 被未授权的网络访问。
 			if v != "127.0.0.1" && v != "localhost" && v != "::1" {
 				s.logger.Warn("拒绝非 localhost 的 http_host 设置", "value", v)
 				continue
@@ -995,8 +962,8 @@ func (s *Server) handleUpdateConfig(w http.ResponseWriter, r *http.Request) {
 		case "display.date_format":
 			s.config.Display.DateFormat = v
 		default:
-			// Check if it's a time alias — keys like "time_aliases.morning"
-			// map to custom time expressions.
+			// 检查是否为时间别名——如 "time_aliases.morning"
+			// 的键映射到自定义时间表达式。
 			if strings.HasPrefix(key, "time_aliases.") {
 				alias := strings.TrimPrefix(key, "time_aliases.")
 				if s.config.TimeAliases == nil {
@@ -1014,11 +981,11 @@ func (s *Server) handleUpdateConfig(w http.ResponseWriter, r *http.Request) {
 	s.writeJSON(w, 200, apiOK(s.config))
 }
 
-// --- Export ---
+// --- 导出 ---
 
-// handleExportEvent responds to GET /api/export/events/{id} by exporting a
-// single event in the requested format (json, csv, or markdown by default).
-// The response includes a Content-Disposition header for file download.
+// handleExportEvent 响应 GET /api/export/events/{id}，以请求的格式
+// 导出单个事件（json、csv 或默认 markdown）。
+// 响应包含 Content-Disposition 头用于文件下载。
 func (s *Server) handleExportEvent(w http.ResponseWriter, r *http.Request) {
 	id, _ := s.getID(r)
 	format := r.URL.Query().Get("format")
@@ -1043,9 +1010,8 @@ func (s *Server) handleExportEvent(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// formatType normalizes the export format string. It returns "json" for "json",
-// "csv" for "csv", and defaults to "md" (Markdown) for any other value including
-// empty string.
+// formatType 规范化导出格式字符串。"json" 返回 "json"，
+// "csv" 返回 "csv"，其他值（含空字符串）默认返回 "md"（Markdown）。
 func formatType(f string) string {
 	switch f {
 	case "json":
@@ -1057,9 +1023,8 @@ func formatType(f string) string {
 	}
 }
 
-// handleExportEvents responds to GET /api/export/events by exporting multiple
-// events filtered by status and category. Supports json, csv, and markdown
-// output formats.
+// handleExportEvents 响应 GET /api/export/events，按状态和分类过滤导出多个事件。
+// 支持 json、csv 和 markdown 输出格式。
 func (s *Server) handleExportEvents(w http.ResponseWriter, r *http.Request) {
 	format := r.URL.Query().Get("format")
 	q := r.URL.Query()
@@ -1086,8 +1051,8 @@ func (s *Server) handleExportEvents(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// handleExportStages responds to GET /api/export/stages/{event_id} by exporting
-// all stages of the specified event. Supports json, csv, and markdown formats.
+// handleExportStages 响应 GET /api/export/stages/{event_id}，导出指定事件的所有阶段。
+// 支持 json、csv 和 markdown 格式。
 func (s *Server) handleExportStages(w http.ResponseWriter, r *http.Request) {
 	eventIDStr := r.PathValue("event_id")
 	eventID, _ := strconv.ParseInt(eventIDStr, 10, 64)
@@ -1111,16 +1076,15 @@ func (s *Server) handleExportStages(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// handleExportReport responds to GET /api/export/report by generating a
-// comprehensive work report for a date range. Defaults to the current month
-// if no from/to dates are provided. The report includes event summaries by
-// status and per-event progress percentages. Supports json and markdown formats.
+// handleExportReport 响应 GET /api/export/report，生成指定日期范围的综合工作报告。
+// 未提供 from/to 日期时默认为当月。报告包含按状态分组的事件摘要
+// 和每个事件的进度百分比。支持 json 和 markdown 格式。
 func (s *Server) handleExportReport(w http.ResponseWriter, r *http.Request) {
 	format := r.URL.Query().Get("format")
 	from := r.URL.Query().Get("from")
 	to := r.URL.Query().Get("to")
 
-	// Default to current month
+	// 默认为当月
 	if from == "" && to == "" {
 		now := time.Now()
 		from = now.Format("2006-01") + "-01"
@@ -1131,7 +1095,7 @@ func (s *Server) handleExportReport(w http.ResponseWriter, r *http.Request) {
 	events, _ := s.store.ListEvents(filter)
 	pe, _ := s.store.GetProgressData()
 
-	// Count by status
+	// 按状态统计
 	statusCount := map[string]int{}
 	for _, e := range events {
 		statusCount[string(e.Status)]++
@@ -1176,9 +1140,8 @@ func (s *Server) handleExportReport(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// handleExportLog responds to GET /api/export/log by exporting activity log
-// entries filtered by operation and object type. Supports json, csv, and
-// markdown formats.
+// handleExportLog 响应 GET /api/export/log，按操作和对象类型过滤导出活动日志条目。
+// 支持 json、csv 和 markdown 格式。
 func (s *Server) handleExportLog(w http.ResponseWriter, r *http.Request) {
 	format := r.URL.Query().Get("format")
 	q := r.URL.Query()
@@ -1202,8 +1165,8 @@ func (s *Server) handleExportLog(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// handleExportTags responds to GET /api/export/tags by exporting all tags.
-// Supports json, csv, and markdown formats.
+// handleExportTags 响应 GET /api/export/tags，导出所有标签。
+// 支持 json、csv 和 markdown 格式。
 func (s *Server) handleExportTags(w http.ResponseWriter, r *http.Request) {
 	format := r.URL.Query().Get("format")
 	tags, _ := s.store.ListTags()
@@ -1225,11 +1188,10 @@ func (s *Server) handleExportTags(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// --- Dashboard ---
+// --- 仪表盘 ---
 
-// handleDashboardToday responds to GET /api/dashboard/today with summary data
-// for today's events and tasks, including counts by status and upcoming
-// deadlines.
+// handleDashboardToday 响应 GET /api/dashboard/today，返回今日事件和任务的汇总数据，
+// 包括按状态统计的数量和即将到来的截止日期。
 func (s *Server) handleDashboardToday(w http.ResponseWriter, r *http.Request) {
 	data, appErr := s.store.GetTodayData()
 	if appErr != nil {
@@ -1239,9 +1201,8 @@ func (s *Server) handleDashboardToday(w http.ResponseWriter, r *http.Request) {
 	s.writeJSON(w, 200, apiOK(data))
 }
 
-// handleDashboardQuadrant responds to GET /api/dashboard/quadrant with events
-// organized into an Eisenhower matrix (urgent/important quadrants) for priority
-// visualization.
+// handleDashboardQuadrant 响应 GET /api/dashboard/quadrant，返回按艾森豪威尔矩阵
+// （紧急/重要象限）组织的事件数据，用于优先级可视化。
 func (s *Server) handleDashboardQuadrant(w http.ResponseWriter, r *http.Request) {
 	data, appErr := s.store.GetQuadrantData()
 	if appErr != nil {
@@ -1251,9 +1212,8 @@ func (s *Server) handleDashboardQuadrant(w http.ResponseWriter, r *http.Request)
 	s.writeJSON(w, 200, apiOK(data))
 }
 
-// handleDashboardProgress responds to GET /api/dashboard/progress with per-event
-// stage completion progress data, including total stages, completed/skipped
-// counts, and percentage.
+// handleDashboardProgress 响应 GET /api/dashboard/progress，返回每个事件的阶段完成进度数据，
+// 包括阶段总数、已完成/已跳过数量和百分比。
 func (s *Server) handleDashboardProgress(w http.ResponseWriter, r *http.Request) {
 	data, appErr := s.store.GetProgressData()
 	if appErr != nil {
