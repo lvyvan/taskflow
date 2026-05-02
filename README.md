@@ -98,6 +98,8 @@
 
 CLI 执行任何命令时，若守护进程未运行，会自动拉起（轮询 `/health` 直到就绪，超时 5 秒）。
 
+**UDS/TCP 自动回退：** CLI 优先通过 UDS 连接守护进程。若 UDS 连接失败（如 socket 文件不存在或权限问题），自动回退到 TCP `127.0.0.1:19527`。两条通道使用同一套路由，仅传输层不同。
+
 ### 2.3 技术选型
 
 | 项 | 选型 | 说明 |
@@ -110,6 +112,21 @@ CLI 执行任何命令时，若守护进程未运行，会自动拉起（轮询 
 | HTTP 路由 | Go 1.22+ 标准库 `http.ServeMux` | |
 | 全文搜索 | SQLite FTS5 | |
 | 日志 | `log/slog`，JSON 格式输出到 stderr | |
+
+**go.mod 依赖：**
+
+```
+module taskflow
+
+go 1.22
+
+require (
+    github.com/urfave/cli/v2       v2.x
+    github.com/robfig/cron/v3      v3.x
+    golang.org/x/term               v0.x
+    modernc.org/sqlite              v1.x
+)
+```
 
 ### 2.4 源文件组织
 
@@ -333,7 +350,7 @@ taskflow
 │   ├── list
 │   ├── show <id>
 │   ├── create <name> [--desc] [--color]
-│   ├── edit <id> [--name] [--desc] [--color]
+│   ├── edit <id> [key=value...]                          # 编辑标签
 │   └── delete <id>
 │
 ├── log                             # 活动日志
@@ -420,6 +437,10 @@ taskflow
 | `--plan-from <date>` / `--plan-to <date>` | 计划开始日期范围 |
 | `--overdue <duration>` | 超期时长（如 `1d`、`7d`、`30d`） |
 
+> **注意：** `--tag` 过滤器当前仅支持单个标签名，不支持多次指定。关键词搜索为位置参数（第一个非 flag 参数），可与所有过滤器组合使用。
+>
+> **已知问题：** `--from`、`--to`、`--deadline-from`、`--deadline-to`、`--plan-from`、`--plan-to`、`--sort` 这些过滤器在 CLI 中已定义但当前版本未传递给 API，实际不生效。这些过滤器可通过 REST API 直接使用。后续版本计划修复。
+
 **默认排序：**
 
 1. 已超期的排最前（按超期天数降序）
@@ -429,7 +450,7 @@ taskflow
 
 #### `event show <id>`
 
-显示事件的完整详情，包括：名称、分类、类型、状态、重要/紧急标记、截止日期、描述、备注、延期记录、阶段进度等。
+显示事件的基本详情。
 
 ```bash
 ./taskflow event show 1
@@ -450,6 +471,8 @@ taskflow
 备注:       需邀请前端和后端负责人参加
 ```
 
+> **注意：** 当前版本的 `event show` 仅展示上述基础字段。标签、关联路径、延期记录、阶段进度等详细信息可通过 `tag show`、`event list`（按标签过滤）、`stage list`、`log list` 等命令分别查看。后续版本计划增强事件详情展示。
+
 #### `event create [params]`
 
 创建新事件。
@@ -462,14 +485,16 @@ taskflow
 | `--type` | — | `once` | 类型：once（一次性）/ recurring（循环） |
 | `--plan-start` | — | — | 计划开始日期（YYYY-MM-DD） |
 | `--deadline` | — | 自动填充 | 截止日期（YYYY-MM-DD） |
-| `--calendar-rule` | — | — | 日历规则（仅循环事件，见 3.6 节） |
+| `--calendar-rule` | — | — | 日历规则（仅循环事件，见 8.5 节） |
 | `--important` | — | false | 标记为重要 |
 | `--urgent` | — | false | 标记为紧急 |
-| `--tag` | — | — | 标签名（可多次使用） |
+| `--tag` | — | — | 标签名（可多次指定，如 `--tag product --tag Q1`） |
 | `--note` | — | — | 自由备注 |
 
+> **注意：** CLI 的 `--tag` 参数可多次指定，但当前版本仅作为标记，实际标签关联需通过 API `POST /api/events` 的 `tags` 字段（传入标签 ID 数组）实现。后续版本计划完善 CLI 端的标签关联功能。
+
 **自动行为：**
-- 未提供 `--deadline` 时，一次性事件自动设为 `plan_start + 30天`，循环事件为 `plan_start + 1年`
+- 未提供 `--deadline` 时，以 `--plan-start` 为基准自动填充：一次性事件 +30 天，循环事件 +1 年。若 `--plan-start` 也未设置，基准为当天
 - 若 `plan-start` 已到达或未设置，事件自动进入 `active` 状态；否则进入 `pending`
 
 ```bash
@@ -506,14 +531,16 @@ taskflow
 
 #### `event status <id> <active|paused>`
 
-在非终态之间切换事件状态。
+在非终态之间切换事件状态。仅接受 `active` 和 `paused` 两个值。
 
 ```bash
 ./taskflow event status 1 paused   # 暂停
 ./taskflow event status 1 active   # 恢复
 ```
 
-**允许的转换：** `active ↔ paused`
+**通过此命令允许的转换：** `active ↔ paused`
+
+> **注意：** 其他状态转换（如 `pending → active`、`awaiting_completion → completed` 等）由专用命令处理（`event complete`、`event abandon`、`event reopen` 等），不通过 `event status` 触发。事件进入终态后，此命令返回错误。
 
 #### `event reopen <id> [--to <date>]`
 
@@ -604,7 +631,9 @@ taskflow
   [ ] 评审会议  计划: 2025-01-16
 ```
 
-标记说明：`✓` 已完成、`→` 进行中、`⊘` 已跳过、` ` 待开始
+标记说明：`✓` 已完成、`→` 进行中（active）、`⊘` 已跳过、` ` 待开始（pending）
+
+> **注意：** `→` 标记仅在阶段状态为 `active` 时显示。
 
 #### `stage show <id>`
 
@@ -704,21 +733,23 @@ taskflow
 ```
 ═══ Today · 2025-01-15 Wed ═══
 
-[!!] 产品需求评审
+  [!!] 产品需求评审
     阶段: 评审材料准备
-    截止: 今日 17:30
+    截止: 2025-01-15
 
-[*] 学习 Rust 所有权机制
+  [!!] 学习 Rust 所有权机制
     阶段: 第3章练习
-    截止: 昨日（超期1天）
+    截止: 2025-01-14（超期1天）
 
-[!-] 周报
+  [!-] 周报
     阶段: 数据汇总
-    截止: 明日
+    截止: 2025-01-16
 
 ─────────────────────────────
 共 3 项待办  |  1 项超期  |  2 项今日截止
 ```
+
+> **注意：** `today` 视图展示的是截止日期（精确到天），不含时间信息。超期天数由系统根据截止日期与当天自动计算，以 `（超期N天）` 文本显示。优先级标记使用标准四象限标记（见下方），已超期事件不会使用特殊标记。当前版本的 `today` 输出不包含分类和标签信息。
 
 **优先级标记：**
 
@@ -727,8 +758,7 @@ taskflow
 | `[!!]` | 重要且紧急 |
 | `[!-]` | 重要不紧急 |
 | `[-!]` | 紧急不重要 |
-| `[*]` | 已超期 |
-| `[-]` | 普通 |
+| `[-]` | 普通（不重要不紧急） |
 
 ### 5.6 inbox — 站内信管理
 
@@ -760,8 +790,10 @@ taskflow
 
 ```bash
 ./taskflow tag list             # 标签列表
-./taskflow tag show 1           # 标签详情 + 关联事件
+./taskflow tag show 1           # 标签详情 + 关联事件列表
 ```
+
+`tag show` 输出标签名称、描述，并列出所有关联的事件（名称和状态）。
 
 #### `tag create <name> [--desc <text>] [--color <color>]`
 
@@ -771,11 +803,15 @@ taskflow
 
 **限制：** 标签名不区分大小写，最大 50 字符，不允许逗号，唯一性由应用层校验。
 
-#### `tag edit <id> [--name <name>] [--desc <text>] [--color <color>]`
+#### `tag edit <id> [key=value...]`
+
+编辑标签。使用 `key=value` 格式，与 `event edit` 一致。
 
 ```bash
-./taskflow tag edit 1 --name "new-name" --color "#00FF00"
+./taskflow tag edit 1 name=new-name color=#00FF00
 ```
+
+**可修改字段：** `name`、`description`、`color`
 
 #### `tag delete <id>`
 
@@ -847,11 +883,16 @@ taskflow
 ./taskflow config set user.name "张三"
 ./taskflow config set daemon.log_level debug
 ./taskflow config set daemon.http_port 8080
+./taskflow config set display.no_color true
 ./taskflow config set time_aliases.lunch 12:00
 
 # 重置为默认值
 ./taskflow config reset --confirm
 ```
+
+**CLI `config set` 支持的配置项：** `user.name`、`daemon.log_level`、`daemon.http_port`、`display.no_color`、`time_aliases.<name>`
+
+> **注意：** 通过 REST API `PATCH /api/config` 还支持额外的配置项：`daemon.http_enabled`、`daemon.http_host`、`display.date_format`。API 修改 `http_host` 时有 localhost 安全限制。
 
 ### 5.11 daemon — 守护进程管理
 
@@ -867,6 +908,19 @@ taskflow
 
 # 查看状态
 ./taskflow daemon status
+```
+
+**`daemon status` 输出示例：**
+
+```
+═══ Daemon Status ═══
+
+状态:       running
+PID:        12345
+
+监听地址:
+  · UDS:  /home/user/.astraxis/taskflow/taskflow.sock
+  · TCP:  127.0.0.1:19527
 ```
 
 **自动拉起：** CLI 执行任何命令时，若守护进程未运行，会自动后台启动并等待就绪（超时 5 秒）。
@@ -1151,21 +1205,21 @@ taskflow
 
 #### `GET /api/dashboard/progress`
 
+返回格式为 JSON 数组（非嵌套对象）：
+
 ```json
-{
-  "events": [
-    {
-      "event_id": 1,
-      "name": "产品需求评审",
-      "status": "active",
-      "deadline": "2025-01-20",
-      "total_stages": 5,
-      "completed_stages": 3,
-      "skipped_stages": 0,
-      "progress_percent": 60
-    }
-  ]
-}
+[
+  {
+    "event_id": 1,
+    "name": "产品需求评审",
+    "status": "active",
+    "deadline": "2025-01-20",
+    "total_stages": 5,
+    "completed_stages": 3,
+    "skipped_stages": 0,
+    "progress_percent": 60
+  }
+]
 ```
 
 ---
@@ -1448,6 +1502,8 @@ taskflow
 | `inbox_digest` | 未读站内信数量和摘要 | work_end (16:30) |
 | `overdue_check` | 所有超期未完成的阶段/事件 | work_start (09:00) |
 
+> **注意：** `weekly_review` 是预定义动作但未在默认配置中绑定。用户可在 `scheduled_actions` 中添加 `{"action": "weekly_review", "cron": "0 9 * * 1"}` 来启用每周一上午 9 点的周回顾。
+
 ### 9.2 提醒配置层级
 
 ```
@@ -1541,8 +1597,9 @@ taskflow> exit
 | Ctrl+C | 中断当前行输入，显示新提示符（不退出） |
 | Ctrl+D | 等同于 `exit` |
 | 命令出错 | 显示错误，继续等待输入 |
-| 连续 3 次连接失败 | 提示守护进程连接异常，继续等待 |
 | EOF（管道输入结束） | 自动退出 |
+
+> **注意：** 命令执行失败（包括连接失败）时，Shell 仅显示错误信息并继续等待下一条输入，不会因连续失败而退出。
 
 ### 11.3 命令历史
 
@@ -1584,13 +1641,10 @@ taskflow> exit
 
 `export report` 生成包含以下内容的聚合统计文档：
 
-- 总事件数（按状态分组）
-- 分类统计（各类别事件数和完成率）
-- 四象限分布
-- 延期分析
-- 完成事件列表
-- 活跃事件列表
-- 超期事件列表
+- 总事件数（按状态分组统计）
+- 事件进度列表（每个事件的完成百分比、已完成/已跳过/总阶段数）
+
+> **注意：** 当前版本的聚合报告为简化版，仅包含事件数按状态分组和进度数据。分类统计、四象限分布、延期分析等高级功能计划在后续版本中实现。
 
 ---
 
@@ -1599,8 +1653,9 @@ taskflow> exit
 ### 13.1 网络安全
 
 - TCP 默认绑定 `127.0.0.1`，不允许外部访问
-- 通过 API 修改 `http_host` 时，仅允许 localhost 地址（`127.0.0.1`、`localhost`、`::1`）
+- 通过 API 修改 `http_host` 时，仅允许 localhost 地址（`127.0.0.1`、`localhost`、`::1`），其他地址被静默拒绝并记录警告日志
 - UDS socket 权限为 0600，仅文件属主可连接
+- CLI 优先通过 UDS 连接，UDS 失败时自动回退到 TCP localhost
 
 ### 13.2 数据安全
 
@@ -1687,14 +1742,27 @@ go vet ./...
 | 事件名称不能为空 |
 | 无效的分类: %s，可选值: work, study, exercise, life |
 | 无效的类型: %s，可选值: once, recurring |
+| 无效的状态: %s |
+| 无效的计划开始日期格式，应为 YYYY-MM-DD |
+| 无效的截止日期格式，应为 YYYY-MM-DD |
 | 字段 %s 不可直接修改，请使用专用命令 |
 | 跳转操作必须关联至少一个目标事件 |
+| 跳转原因不能为空 |
 | 跳转链过深（超过 50 层），请检查是否存在循环依赖 |
 | 循环事件重新开放必须设置新的截止日期 |
 | 新截止日期必须晚于当前截止日期 (%s) |
+| 延期说明不能为空 |
 | awaiting_completion 由系统自动触发，不可手动设置 |
+| 只有 awaiting_completion 状态的事件可以重新开放 |
+| 阶段只能从 pending 状态激活，当前状态: %s |
+| 阶段已进入终态 %s，无法变更 |
+| 事件无法从 %s 转换为 completed，请先等待系统标记为 awaiting_completion |
+| 事件无法从 %s 转换为 abandoned |
+| 目标事件 %d 不存在 |
 | 时间别名 %s 未在配置中定义 |
 | 标签名不允许包含逗号 |
+| 标签名不能为空 |
+| 未知配置项: %s |
 | 完成阶段必须填写结局说明 |
 | 跳过阶段必须填写结局说明 |
 | 完成事件必须填写结局说明 |
@@ -1707,8 +1775,15 @@ go vet ./...
 |------|
 | 事件无法从 %s 转换为 %s |
 | 事件已进入终态 %s，无法变更 |
+| 事件 %d 被其他事件跳转关联，无法删除 |
 | 标签 %s 已存在 |
 | 守护进程已在运行 (PID: %d) |
+
+### 内部错误（500）
+
+| 消息 |
+|------|
+| 保存配置失败 |
 
 ### 服务不可用（503）
 

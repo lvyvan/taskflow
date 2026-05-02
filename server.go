@@ -1,3 +1,10 @@
+// Package main implements the TaskFlow daemon HTTP server.
+//
+// The server exposes a RESTful JSON API for managing events, stages, tags,
+// inbox messages, activity logs, configuration, and dashboard data. It listens
+// on both a Unix Domain Socket (UDS) for local CLI access and an optional TCP
+// listener for HTTP clients. All endpoints return a standard APIResponse envelope
+// with code, message, and data fields.
 package main
 
 import (
@@ -13,18 +20,31 @@ import (
 	"time"
 )
 
-// Server is the HTTP application server.
+// Server is the HTTP application server that handles all API requests for the
+// TaskFlow daemon. It holds references to the data store, configuration,
+// scheduler, and provides both UDS and TCP listeners. The quitCh channel is
+// used to signal the daemon to exit gracefully.
 type Server struct {
-	store     *Store
-	config    *Config
+	// store provides data persistence and business logic operations.
+	store *Store
+	// config holds the runtime configuration for the application.
+	config *Config
+	// scheduler manages timed tasks and reminders.
 	scheduler *Scheduler
+	// udsServer is the HTTP server bound to the Unix Domain Socket.
 	udsServer *http.Server
+	// tcpServer is the optional HTTP server bound to a TCP address.
 	tcpServer *http.Server
-	logger    *slog.Logger
-	quitCh    chan struct{} // closed when daemon should exit
+	// logger is the structured JSON logger used throughout the server.
+	logger *slog.Logger
+	// quitCh is closed when the daemon should exit gracefully.
+	quitCh chan struct{}
 }
 
-// NewServer creates a new server.
+// NewServer creates a new Server instance with the given store, config, and
+// scheduler. It configures a structured JSON logger whose level is determined
+// by config.Daemon.LogLevel (one of "debug", "warn", "error"; defaults to
+// info level for any other value). The logger writes to stderr.
 func NewServer(store *Store, config *Config, scheduler *Scheduler) *Server {
 	level := slog.LevelInfo
 	switch config.Daemon.LogLevel {
@@ -46,26 +66,37 @@ func NewServer(store *Store, config *Config, scheduler *Scheduler) *Server {
 	}
 }
 
-// APIResponse is the standard API response.
+// APIResponse is the standard JSON envelope returned by all API endpoints.
+// Code 0 indicates success; non-zero codes indicate errors. Data holds the
+// response payload (nil for errors or empty responses).
 type APIResponse struct {
 	Code    int    `json:"code"`
 	Message string `json:"message"`
 	Data    any    `json:"data"`
 }
 
+// apiOK returns a successful APIResponse with the given data payload and a
+// default success message "操作成功".
 func apiOK(data any) APIResponse {
 	return APIResponse{Code: 0, Message: "操作成功", Data: data}
 }
 
+// apiError returns an error APIResponse with the given error code and message.
+// The data field is always nil for error responses.
 func apiError(code int, msg string) APIResponse {
 	return APIResponse{Code: code, Message: msg, Data: nil}
 }
 
-// Start starts both UDS and TCP listeners.
+// Start starts both the UDS and optional TCP HTTP listeners. The UDS listener
+// always starts and binds to the socket path from config.ResolvedSocketPath()
+// with 0600 permissions for security. If config.Daemon.HTTPEnabled is true, a
+// TCP listener is also started on the configured host and port. Both listeners
+// share the same request mux built by buildMux. Each listener runs in its own
+// goroutine and logs startup and error information.
 func (s *Server) Start() error {
 	mux := s.buildMux()
 
-	// UDS listener
+	// UDS listener — always enabled for local CLI communication.
 	socketPath := s.config.ResolvedSocketPath()
 	os.Remove(socketPath)
 	udsListener, err := net.Listen("unix", socketPath)
@@ -82,7 +113,7 @@ func (s *Server) Start() error {
 		}
 	}()
 
-	// TCP listener
+	// TCP listener — optional, controlled by config.Daemon.HTTPEnabled.
 	if s.config.Daemon.HTTPEnabled {
 		addr := fmt.Sprintf("%s:%d", s.config.Daemon.HTTPHost, s.config.Daemon.HTTPPort)
 		s.tcpServer = &http.Server{Addr: addr, Handler: mux}
@@ -97,7 +128,10 @@ func (s *Server) Start() error {
 	return nil
 }
 
-// Stop gracefully stops the server.
+// Stop gracefully shuts down both UDS and TCP HTTP servers using a 10-second
+// timeout. After the servers are stopped, it removes the Unix socket file and
+// the PID file to clean up. This method should be called once during daemon
+// shutdown.
 func (s *Server) Stop() {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -112,15 +146,35 @@ func (s *Server) Stop() {
 	s.logger.Info("服务器已停止")
 }
 
+// QuitChan returns a receive-only channel that is closed when the daemon should
+// exit. Callers (typically the daemon run loop) should select on this channel
+// to detect shutdown signals initiated by the /api/daemon/stop endpoint.
+func (s *Server) QuitChan() <-chan struct{} {
+	return s.quitCh
+}
+
+// buildMux constructs and returns the http.ServeMux with all API route
+// registrations. Routes are organized into the following groups:
+//   - Health & daemon management: /health, /api/daemon/*
+//   - Events CRUD and lifecycle: /api/events/*
+//   - Stages CRUD and lifecycle: /api/stages/*, /api/events/{id}/stages
+//   - Tags CRUD: /api/tags/*
+//   - Inbox messages: /api/inbox/*
+//   - Activity logs: /api/logs/*
+//   - Configuration: /api/config
+//   - Data export (JSON/CSV/Markdown): /api/export/*
+//   - Dashboard aggregates: /api/dashboard/*
+//
+// All routes use Go 1.22+ method-pattern routing (e.g. "GET /path").
 func (s *Server) buildMux() *http.ServeMux {
 	mux := http.NewServeMux()
 
-	// Health
+	// Health and daemon management endpoints.
 	mux.HandleFunc("GET /health", s.handleHealth)
 	mux.HandleFunc("GET /api/daemon/status", s.handleDaemonStatus)
 	mux.HandleFunc("POST /api/daemon/stop", s.handleDaemonStop)
 
-	// Events
+	// Event CRUD and lifecycle state transitions.
 	mux.HandleFunc("GET /api/events", s.handleListEvents)
 	mux.HandleFunc("POST /api/events", s.handleCreateEvent)
 	mux.HandleFunc("GET /api/events/{id}", s.handleGetEvent)
@@ -134,7 +188,7 @@ func (s *Server) buildMux() *http.ServeMux {
 	mux.HandleFunc("POST /api/events/{id}/jump", s.handleEventJump)
 	mux.HandleFunc("POST /api/events/{id}/links", s.handleEventLinks)
 
-	// Stages
+	// Stage CRUD and lifecycle operations under events or directly by stage ID.
 	mux.HandleFunc("GET /api/events/{id}/stages", s.handleListStages)
 	mux.HandleFunc("POST /api/events/{id}/stages", s.handleCreateStage)
 	mux.HandleFunc("GET /api/stages/{id}", s.handleGetStage)
@@ -145,14 +199,14 @@ func (s *Server) buildMux() *http.ServeMux {
 	mux.HandleFunc("POST /api/stages/{id}/skip", s.handleSkipStage)
 	mux.HandleFunc("POST /api/stages/{id}/log", s.handleStageLog)
 
-	// Tags
+	// Tag CRUD endpoints.
 	mux.HandleFunc("GET /api/tags", s.handleListTags)
 	mux.HandleFunc("POST /api/tags", s.handleCreateTag)
 	mux.HandleFunc("GET /api/tags/{id}", s.handleGetTag)
 	mux.HandleFunc("PATCH /api/tags/{id}", s.handleUpdateTag)
 	mux.HandleFunc("DELETE /api/tags/{id}", s.handleDeleteTag)
 
-	// Inbox
+	// Inbox message endpoints for listing, reading, and clearing.
 	mux.HandleFunc("GET /api/inbox", s.handleListInbox)
 	mux.HandleFunc("GET /api/inbox/{id}", s.handleGetInbox)
 	mux.HandleFunc("PATCH /api/inbox/{id}/read", s.handleReadInbox)
@@ -160,15 +214,15 @@ func (s *Server) buildMux() *http.ServeMux {
 	mux.HandleFunc("DELETE /api/inbox/{id}", s.handleClearInbox)
 	mux.HandleFunc("POST /api/inbox/clear-all", s.handleClearAllInbox)
 
-	// Logs
+	// Activity log query endpoints.
 	mux.HandleFunc("GET /api/logs", s.handleListLogs)
 	mux.HandleFunc("GET /api/logs/{id}", s.handleGetLog)
 
-	// Config
+	// Configuration read and update endpoints.
 	mux.HandleFunc("GET /api/config", s.handleGetConfig)
 	mux.HandleFunc("PATCH /api/config", s.handleUpdateConfig)
 
-	// Export
+	// Data export endpoints supporting JSON, CSV, and Markdown formats.
 	mux.HandleFunc("GET /api/export/events/{id}", s.handleExportEvent)
 	mux.HandleFunc("GET /api/export/events", s.handleExportEvents)
 	mux.HandleFunc("GET /api/export/stages/{event_id}", s.handleExportStages)
@@ -176,7 +230,7 @@ func (s *Server) buildMux() *http.ServeMux {
 	mux.HandleFunc("GET /api/export/log", s.handleExportLog)
 	mux.HandleFunc("GET /api/export/tags", s.handleExportTags)
 
-	// Dashboard
+	// Dashboard aggregate data endpoints.
 	mux.HandleFunc("GET /api/dashboard/today", s.handleDashboardToday)
 	mux.HandleFunc("GET /api/dashboard/quadrant", s.handleDashboardQuadrant)
 	mux.HandleFunc("GET /api/dashboard/progress", s.handleDashboardProgress)
@@ -186,23 +240,33 @@ func (s *Server) buildMux() *http.ServeMux {
 
 // --- Helper ---
 
+// writeJSON serializes the given APIResponse as JSON and writes it to the
+// HTTP response with the specified status code. It sets the Content-Type
+// header to "application/json".
 func (s *Server) writeJSON(w http.ResponseWriter, code int, resp APIResponse) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(code)
 	json.NewEncoder(w).Encode(resp)
 }
 
+// getID extracts the {id} path parameter from the request and parses it as
+// an int64. Returns an error if the path value is missing or not a valid integer.
 func (s *Server) getID(r *http.Request) (int64, error) {
 	return strconv.ParseInt(r.PathValue("id"), 10, 64)
 }
 
+// decodeJSON reads and decodes the request body into the given value v.
+// It limits the request body to 1MB using http.MaxBytesReader to prevent
+// out-of-memory attacks from oversized payloads.
 func decodeJSON(r *http.Request, v any) error {
 	// Limit request body to 1MB to prevent OOM attacks
 	r.Body = http.MaxBytesReader(nil, r.Body, 1<<20) // 1MB
 	return json.NewDecoder(r.Body).Decode(v)
 }
 
-// isValidDate checks if a string is a valid YYYY-MM-DD date.
+// isValidDate checks if a string is a valid date in "YYYY-MM-DD" format.
+// It returns false for strings that are not exactly 10 characters long or
+// that cannot be parsed by time.Parse.
 func isValidDate(s string) bool {
 	if len(s) != 10 {
 		return false
@@ -213,10 +277,16 @@ func isValidDate(s string) bool {
 
 // --- Handlers ---
 
+// handleHealth responds to GET /health with a simple status check. It returns
+// {"code":0,"message":"操作成功","data":{"status":"ok"}} and is used by load
+// balancers and monitoring systems to verify the server is running.
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	s.writeJSON(w, 200, apiOK(map[string]string{"status": "ok"}))
 }
 
+// handleDaemonStatus responds to GET /api/daemon/status with the current
+// daemon status, including the PID read from the PID file and the current
+// timestamp. This endpoint is used by CLI tools to check daemon health.
 func (s *Server) handleDaemonStatus(w http.ResponseWriter, r *http.Request) {
 	pid, _ := os.ReadFile(PIDPath())
 	s.writeJSON(w, 200, apiOK(map[string]any{
@@ -226,6 +296,10 @@ func (s *Server) handleDaemonStatus(w http.ResponseWriter, r *http.Request) {
 	}))
 }
 
+// handleDaemonStop responds to POST /api/daemon/stop with a confirmation
+// message and then initiates a graceful shutdown after a short 100ms delay.
+// The shutdown is signaled by closing the quitCh channel, which the daemon
+// run loop listens on to exit cleanly.
 func (s *Server) handleDaemonStop(w http.ResponseWriter, r *http.Request) {
 	s.writeJSON(w, 200, apiOK(map[string]string{"message": "正在停止守护进程"}))
 	go func() {
@@ -234,13 +308,12 @@ func (s *Server) handleDaemonStop(w http.ResponseWriter, r *http.Request) {
 	}()
 }
 
-// QuitChan returns a channel that is closed when the daemon should exit.
-func (s *Server) QuitChan() <-chan struct{} {
-	return s.quitCh
-}
+// --- Events ---
 
-// Events
-
+// handleListEvents responds to GET /api/events with a filtered list of events.
+// It supports query parameters for status, category, tag, importance, urgency,
+// date ranges (from/to, deadline_from/deadline_to, plan_from/plan_to),
+// keyword search (q), and overdue duration filtering.
 func (s *Server) handleListEvents(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	filter := EventFilter{
@@ -271,6 +344,11 @@ func (s *Server) handleListEvents(w http.ResponseWriter, r *http.Request) {
 	s.writeJSON(w, 200, apiOK(events))
 }
 
+// handleCreateEvent responds to POST /api/events by creating a new event.
+// The request body must contain event fields in JSON format. Date fields
+// (plan_start_date, deadline) are validated as YYYY-MM-DD format. The event
+// defaults to the "work" category if none is specified. Tags can be associated
+// by providing an array of tag IDs.
 func (s *Server) handleCreateEvent(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Name            string   `json:"name"`
@@ -338,6 +416,8 @@ func (s *Server) handleCreateEvent(w http.ResponseWriter, r *http.Request) {
 	s.writeJSON(w, 201, apiOK(result))
 }
 
+// handleGetEvent responds to GET /api/events/{id} with the full event details
+// for the given ID. Returns 400 if the ID is invalid.
 func (s *Server) handleGetEvent(w http.ResponseWriter, r *http.Request) {
 	id, err := s.getID(r)
 	if err != nil {
@@ -352,6 +432,9 @@ func (s *Server) handleGetEvent(w http.ResponseWriter, r *http.Request) {
 	s.writeJSON(w, 200, apiOK(e))
 }
 
+// handleUpdateEvent responds to PATCH /api/events/{id} by applying a partial
+// update (patch) to the specified event. The patch is a JSON object with
+// field-value pairs to update. Returns the updated event on success.
 func (s *Server) handleUpdateEvent(w http.ResponseWriter, r *http.Request) {
 	id, err := s.getID(r)
 	if err != nil {
@@ -372,6 +455,8 @@ func (s *Server) handleUpdateEvent(w http.ResponseWriter, r *http.Request) {
 	s.writeJSON(w, 200, apiOK(e))
 }
 
+// handleDeleteEvent responds to DELETE /api/events/{id} by permanently
+// removing the specified event and its associated data.
 func (s *Server) handleDeleteEvent(w http.ResponseWriter, r *http.Request) {
 	id, err := s.getID(r)
 	if err != nil {
@@ -386,6 +471,9 @@ func (s *Server) handleDeleteEvent(w http.ResponseWriter, r *http.Request) {
 	s.writeJSON(w, 200, apiOK(nil))
 }
 
+// handleEventStatus responds to POST /api/events/{id}/status by changing the
+// status of the specified event. The new status is provided in the request body
+// as {"status": "..."}.
 func (s *Server) handleEventStatus(w http.ResponseWriter, r *http.Request) {
 	id, err := s.getID(r)
 	if err != nil {
@@ -407,6 +495,9 @@ func (s *Server) handleEventStatus(w http.ResponseWriter, r *http.Request) {
 	s.writeJSON(w, 200, apiOK(nil))
 }
 
+// handleEventReopen responds to POST /api/events/{id}/reopen by reopening a
+// previously completed or abandoned event. An optional new_deadline can be
+// provided to extend the event's deadline.
 func (s *Server) handleEventReopen(w http.ResponseWriter, r *http.Request) {
 	id, err := s.getID(r)
 	if err != nil {
@@ -428,6 +519,9 @@ func (s *Server) handleEventReopen(w http.ResponseWriter, r *http.Request) {
 	s.writeJSON(w, 200, apiOK(nil))
 }
 
+// handleEventComplete responds to POST /api/events/{id}/complete by marking
+// the event as completed. Optional conclusion_notes can be provided to record
+// the outcome or summary.
 func (s *Server) handleEventComplete(w http.ResponseWriter, r *http.Request) {
 	id, _ := s.getID(r)
 	var req struct {
@@ -442,6 +536,9 @@ func (s *Server) handleEventComplete(w http.ResponseWriter, r *http.Request) {
 	s.writeJSON(w, 200, apiOK(nil))
 }
 
+// handleEventAbandon responds to POST /api/events/{id}/abandon by marking the
+// event as abandoned. Optional conclusion_notes can be provided to record the
+// reason for abandonment.
 func (s *Server) handleEventAbandon(w http.ResponseWriter, r *http.Request) {
 	id, _ := s.getID(r)
 	var req struct {
@@ -456,6 +553,9 @@ func (s *Server) handleEventAbandon(w http.ResponseWriter, r *http.Request) {
 	s.writeJSON(w, 200, apiOK(nil))
 }
 
+// handleEventExtend responds to POST /api/events/{id}/extend by extending the
+// event's deadline to a new date. A reason for the extension is required and
+// recorded in the activity log.
 func (s *Server) handleEventExtend(w http.ResponseWriter, r *http.Request) {
 	id, _ := s.getID(r)
 	var req struct {
@@ -471,6 +571,10 @@ func (s *Server) handleEventExtend(w http.ResponseWriter, r *http.Request) {
 	s.writeJSON(w, 200, apiOK(nil))
 }
 
+// handleEventJump responds to POST /api/events/{id}/jump by marking the current
+// event as jumped and optionally creating new target events. The target_ids
+// field specifies existing events to link, or new events can be created. A
+// reason and optional conclusion_notes are recorded.
 func (s *Server) handleEventJump(w http.ResponseWriter, r *http.Request) {
 	id, _ := s.getID(r)
 	var req struct {
@@ -487,6 +591,10 @@ func (s *Server) handleEventJump(w http.ResponseWriter, r *http.Request) {
 	s.writeJSON(w, 200, apiOK(nil))
 }
 
+// handleEventLinks responds to POST /api/events/{id}/links by adding or
+// removing file/directory links associated with the event. The action field
+// controls the operation ("add" by default, or "remove"). Paths are
+// filesystem paths to link or unlink.
 func (s *Server) handleEventLinks(w http.ResponseWriter, r *http.Request) {
 	id, _ := s.getID(r)
 	var req struct {
@@ -505,8 +613,10 @@ func (s *Server) handleEventLinks(w http.ResponseWriter, r *http.Request) {
 	s.writeJSON(w, 200, apiOK(nil))
 }
 
-// Stages
+// --- Stages ---
 
+// handleListStages responds to GET /api/events/{id}/stages with all stages
+// belonging to the specified event, ordered by their sequence number.
 func (s *Server) handleListStages(w http.ResponseWriter, r *http.Request) {
 	id, _ := s.getID(r)
 	stages, appErr := s.store.ListStages(id)
@@ -517,6 +627,10 @@ func (s *Server) handleListStages(w http.ResponseWriter, r *http.Request) {
 	s.writeJSON(w, 200, apiOK(stages))
 }
 
+// handleCreateStage responds to POST /api/events/{id}/stages by creating a new
+// stage within the specified event. The request body includes stage details such
+// as name, description, plan_date, deadline, reminder settings, and importance/
+// urgency flags.
 func (s *Server) handleCreateStage(w http.ResponseWriter, r *http.Request) {
 	eventID, _ := s.getID(r)
 	var req struct {
@@ -562,6 +676,8 @@ func (s *Server) handleCreateStage(w http.ResponseWriter, r *http.Request) {
 	s.writeJSON(w, 201, apiOK(result))
 }
 
+// handleGetStage responds to GET /api/stages/{id} with the full details of
+// the specified stage.
 func (s *Server) handleGetStage(w http.ResponseWriter, r *http.Request) {
 	id, _ := s.getID(r)
 	st, appErr := s.store.GetStage(id)
@@ -572,6 +688,8 @@ func (s *Server) handleGetStage(w http.ResponseWriter, r *http.Request) {
 	s.writeJSON(w, 200, apiOK(st))
 }
 
+// handleUpdateStage responds to PATCH /api/stages/{id} by applying a partial
+// update to the specified stage. Returns the updated stage on success.
 func (s *Server) handleUpdateStage(w http.ResponseWriter, r *http.Request) {
 	id, _ := s.getID(r)
 	var patch map[string]any
@@ -585,6 +703,8 @@ func (s *Server) handleUpdateStage(w http.ResponseWriter, r *http.Request) {
 	s.writeJSON(w, 200, apiOK(st))
 }
 
+// handleDeleteStage responds to DELETE /api/stages/{id} by permanently removing
+// the specified stage.
 func (s *Server) handleDeleteStage(w http.ResponseWriter, r *http.Request) {
 	id, _ := s.getID(r)
 	appErr := s.store.DeleteStage(id, s.config.User.Name)
@@ -595,6 +715,8 @@ func (s *Server) handleDeleteStage(w http.ResponseWriter, r *http.Request) {
 	s.writeJSON(w, 200, apiOK(nil))
 }
 
+// handleActivateStage responds to POST /api/stages/{id}/activate by transitioning
+// the stage to "active" status, indicating work on this stage has begun.
 func (s *Server) handleActivateStage(w http.ResponseWriter, r *http.Request) {
 	id, _ := s.getID(r)
 	appErr := s.store.ActivateStage(id, s.config.User.Name)
@@ -605,6 +727,8 @@ func (s *Server) handleActivateStage(w http.ResponseWriter, r *http.Request) {
 	s.writeJSON(w, 200, apiOK(nil))
 }
 
+// handleCompleteStage responds to POST /api/stages/{id}/complete by marking the
+// stage as completed. Optional conclusion_notes record the outcome.
 func (s *Server) handleCompleteStage(w http.ResponseWriter, r *http.Request) {
 	id, _ := s.getID(r)
 	var req struct {
@@ -619,6 +743,8 @@ func (s *Server) handleCompleteStage(w http.ResponseWriter, r *http.Request) {
 	s.writeJSON(w, 200, apiOK(nil))
 }
 
+// handleSkipStage responds to POST /api/stages/{id}/skip by marking the stage
+// as skipped. Optional conclusion_notes explain why the stage was skipped.
 func (s *Server) handleSkipStage(w http.ResponseWriter, r *http.Request) {
 	id, _ := s.getID(r)
 	var req struct {
@@ -633,6 +759,8 @@ func (s *Server) handleSkipStage(w http.ResponseWriter, r *http.Request) {
 	s.writeJSON(w, 200, apiOK(nil))
 }
 
+// handleStageLog responds to POST /api/stages/{id}/log by appending a progress
+// log entry to the specified stage. The content field contains the log text.
 func (s *Server) handleStageLog(w http.ResponseWriter, r *http.Request) {
 	id, _ := s.getID(r)
 	var req struct {
@@ -647,8 +775,9 @@ func (s *Server) handleStageLog(w http.ResponseWriter, r *http.Request) {
 	s.writeJSON(w, 200, apiOK(nil))
 }
 
-// Tags
+// --- Tags ---
 
+// handleListTags responds to GET /api/tags with all defined tags.
 func (s *Server) handleListTags(w http.ResponseWriter, r *http.Request) {
 	tags, appErr := s.store.ListTags()
 	if appErr != nil {
@@ -658,6 +787,8 @@ func (s *Server) handleListTags(w http.ResponseWriter, r *http.Request) {
 	s.writeJSON(w, 200, apiOK(tags))
 }
 
+// handleCreateTag responds to POST /api/tags by creating a new tag with the
+// given name, description, and color.
 func (s *Server) handleCreateTag(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Name        string `json:"name"`
@@ -673,6 +804,8 @@ func (s *Server) handleCreateTag(w http.ResponseWriter, r *http.Request) {
 	s.writeJSON(w, 201, apiOK(tag))
 }
 
+// handleGetTag responds to GET /api/tags/{id} with the tag details and all
+// events associated with that tag.
 func (s *Server) handleGetTag(w http.ResponseWriter, r *http.Request) {
 	id, _ := s.getID(r)
 	tag, appErr := s.store.GetTag(id)
@@ -684,6 +817,9 @@ func (s *Server) handleGetTag(w http.ResponseWriter, r *http.Request) {
 	s.writeJSON(w, 200, apiOK(map[string]any{"tag": tag, "events": events}))
 }
 
+// handleUpdateTag responds to PATCH /api/tags/{id} by updating the tag's name,
+// description, and/or color. Uses pointer fields to distinguish between
+// "not provided" and "set to empty string".
 func (s *Server) handleUpdateTag(w http.ResponseWriter, r *http.Request) {
 	id, _ := s.getID(r)
 	var req struct {
@@ -701,6 +837,8 @@ func (s *Server) handleUpdateTag(w http.ResponseWriter, r *http.Request) {
 	s.writeJSON(w, 200, apiOK(tag))
 }
 
+// handleDeleteTag responds to DELETE /api/tags/{id} by permanently removing
+// the specified tag.
 func (s *Server) handleDeleteTag(w http.ResponseWriter, r *http.Request) {
 	id, _ := s.getID(r)
 	appErr := s.store.DeleteTag(id, s.config.User.Name)
@@ -711,8 +849,11 @@ func (s *Server) handleDeleteTag(w http.ResponseWriter, r *http.Request) {
 	s.writeJSON(w, 200, apiOK(nil))
 }
 
-// Inbox
+// --- Inbox ---
 
+// handleListInbox responds to GET /api/inbox with inbox messages, optionally
+// filtered by type and unread status. Query parameters: type (message type
+// filter), unread (boolean, "true" to show only unread messages).
 func (s *Server) handleListInbox(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	items, appErr := s.store.ListInbox(q.Get("type"), q.Get("unread") == "true")
@@ -723,6 +864,8 @@ func (s *Server) handleListInbox(w http.ResponseWriter, r *http.Request) {
 	s.writeJSON(w, 200, apiOK(items))
 }
 
+// handleGetInbox responds to GET /api/inbox/{id} with the full details of the
+// specified inbox message.
 func (s *Server) handleGetInbox(w http.ResponseWriter, r *http.Request) {
 	id, _ := s.getID(r)
 	item, appErr := s.store.GetInbox(id)
@@ -733,6 +876,8 @@ func (s *Server) handleGetInbox(w http.ResponseWriter, r *http.Request) {
 	s.writeJSON(w, 200, apiOK(item))
 }
 
+// handleReadInbox responds to PATCH /api/inbox/{id}/read by marking the
+// specified inbox message as read.
 func (s *Server) handleReadInbox(w http.ResponseWriter, r *http.Request) {
 	id, _ := s.getID(r)
 	appErr := s.store.ReadInbox(id)
@@ -743,11 +888,15 @@ func (s *Server) handleReadInbox(w http.ResponseWriter, r *http.Request) {
 	s.writeJSON(w, 200, apiOK(nil))
 }
 
+// handleReadAllInbox responds to POST /api/inbox/read-all by marking all
+// unread inbox messages as read in a single operation.
 func (s *Server) handleReadAllInbox(w http.ResponseWriter, r *http.Request) {
 	s.store.ReadAllInbox()
 	s.writeJSON(w, 200, apiOK(nil))
 }
 
+// handleClearInbox responds to DELETE /api/inbox/{id} by permanently removing
+// the specified inbox message.
 func (s *Server) handleClearInbox(w http.ResponseWriter, r *http.Request) {
 	id, _ := s.getID(r)
 	appErr := s.store.ClearInbox(id)
@@ -758,13 +907,17 @@ func (s *Server) handleClearInbox(w http.ResponseWriter, r *http.Request) {
 	s.writeJSON(w, 200, apiOK(nil))
 }
 
+// handleClearAllInbox responds to POST /api/inbox/clear-all by permanently
+// removing all inbox messages in a single operation.
 func (s *Server) handleClearAllInbox(w http.ResponseWriter, r *http.Request) {
 	s.store.ClearAllInbox()
 	s.writeJSON(w, 200, apiOK(nil))
 }
 
-// Logs
+// --- Logs ---
 
+// handleListLogs responds to GET /api/logs with activity log entries, optionally
+// filtered by operation type, object type, object ID, and date range (from/to).
 func (s *Server) handleListLogs(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	filter := LogFilter{
@@ -782,6 +935,8 @@ func (s *Server) handleListLogs(w http.ResponseWriter, r *http.Request) {
 	s.writeJSON(w, 200, apiOK(logs))
 }
 
+// handleGetLog responds to GET /api/logs/{id} with the full details of the
+// specified activity log entry.
 func (s *Server) handleGetLog(w http.ResponseWriter, r *http.Request) {
 	id, _ := s.getID(r)
 	log, appErr := s.store.GetActivityLog(id)
@@ -792,12 +947,21 @@ func (s *Server) handleGetLog(w http.ResponseWriter, r *http.Request) {
 	s.writeJSON(w, 200, apiOK(log))
 }
 
-// Config
+// --- Config ---
 
+// handleGetConfig responds to GET /api/config with the current runtime
+// configuration object.
 func (s *Server) handleGetConfig(w http.ResponseWriter, r *http.Request) {
 	s.writeJSON(w, 200, apiOK(s.config))
 }
 
+// handleUpdateConfig responds to PATCH /api/config by applying configuration
+// changes from the request body. Supported keys include user.name,
+// daemon.log_level, daemon.http_port, daemon.http_host (restricted to
+// localhost bindings only: 127.0.0.1, localhost, ::1 for security),
+// daemon.http_enabled, display.no_color, display.date_format, and
+// time_aliases.* for custom time alias mappings. After applying changes,
+// the configuration is persisted to disk via SaveConfig.
 func (s *Server) handleUpdateConfig(w http.ResponseWriter, r *http.Request) {
 	var patch map[string]any
 	if err := decodeJSON(r, &patch); err != nil {
@@ -817,7 +981,8 @@ func (s *Server) handleUpdateConfig(w http.ResponseWriter, r *http.Request) {
 				s.config.Daemon.HTTPPort = port
 			}
 		case "daemon.http_host":
-			// Security: only allow localhost bindings
+			// Security: only allow localhost bindings to prevent unauthorized
+			// network exposure of the daemon API.
 			if v != "127.0.0.1" && v != "localhost" && v != "::1" {
 				s.logger.Warn("拒绝非 localhost 的 http_host 设置", "value", v)
 				continue
@@ -830,7 +995,8 @@ func (s *Server) handleUpdateConfig(w http.ResponseWriter, r *http.Request) {
 		case "display.date_format":
 			s.config.Display.DateFormat = v
 		default:
-			// Check if it's a time alias
+			// Check if it's a time alias — keys like "time_aliases.morning"
+			// map to custom time expressions.
 			if strings.HasPrefix(key, "time_aliases.") {
 				alias := strings.TrimPrefix(key, "time_aliases.")
 				if s.config.TimeAliases == nil {
@@ -848,8 +1014,11 @@ func (s *Server) handleUpdateConfig(w http.ResponseWriter, r *http.Request) {
 	s.writeJSON(w, 200, apiOK(s.config))
 }
 
-// Export
+// --- Export ---
 
+// handleExportEvent responds to GET /api/export/events/{id} by exporting a
+// single event in the requested format (json, csv, or markdown by default).
+// The response includes a Content-Disposition header for file download.
 func (s *Server) handleExportEvent(w http.ResponseWriter, r *http.Request) {
 	id, _ := s.getID(r)
 	format := r.URL.Query().Get("format")
@@ -874,6 +1043,9 @@ func (s *Server) handleExportEvent(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// formatType normalizes the export format string. It returns "json" for "json",
+// "csv" for "csv", and defaults to "md" (Markdown) for any other value including
+// empty string.
 func formatType(f string) string {
 	switch f {
 	case "json":
@@ -885,6 +1057,9 @@ func formatType(f string) string {
 	}
 }
 
+// handleExportEvents responds to GET /api/export/events by exporting multiple
+// events filtered by status and category. Supports json, csv, and markdown
+// output formats.
 func (s *Server) handleExportEvents(w http.ResponseWriter, r *http.Request) {
 	format := r.URL.Query().Get("format")
 	q := r.URL.Query()
@@ -911,6 +1086,8 @@ func (s *Server) handleExportEvents(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// handleExportStages responds to GET /api/export/stages/{event_id} by exporting
+// all stages of the specified event. Supports json, csv, and markdown formats.
 func (s *Server) handleExportStages(w http.ResponseWriter, r *http.Request) {
 	eventIDStr := r.PathValue("event_id")
 	eventID, _ := strconv.ParseInt(eventIDStr, 10, 64)
@@ -934,6 +1111,10 @@ func (s *Server) handleExportStages(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// handleExportReport responds to GET /api/export/report by generating a
+// comprehensive work report for a date range. Defaults to the current month
+// if no from/to dates are provided. The report includes event summaries by
+// status and per-event progress percentages. Supports json and markdown formats.
 func (s *Server) handleExportReport(w http.ResponseWriter, r *http.Request) {
 	format := r.URL.Query().Get("format")
 	from := r.URL.Query().Get("from")
@@ -995,6 +1176,9 @@ func (s *Server) handleExportReport(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// handleExportLog responds to GET /api/export/log by exporting activity log
+// entries filtered by operation and object type. Supports json, csv, and
+// markdown formats.
 func (s *Server) handleExportLog(w http.ResponseWriter, r *http.Request) {
 	format := r.URL.Query().Get("format")
 	q := r.URL.Query()
@@ -1018,6 +1202,8 @@ func (s *Server) handleExportLog(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// handleExportTags responds to GET /api/export/tags by exporting all tags.
+// Supports json, csv, and markdown formats.
 func (s *Server) handleExportTags(w http.ResponseWriter, r *http.Request) {
 	format := r.URL.Query().Get("format")
 	tags, _ := s.store.ListTags()
@@ -1039,8 +1225,11 @@ func (s *Server) handleExportTags(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// Dashboard
+// --- Dashboard ---
 
+// handleDashboardToday responds to GET /api/dashboard/today with summary data
+// for today's events and tasks, including counts by status and upcoming
+// deadlines.
 func (s *Server) handleDashboardToday(w http.ResponseWriter, r *http.Request) {
 	data, appErr := s.store.GetTodayData()
 	if appErr != nil {
@@ -1050,6 +1239,9 @@ func (s *Server) handleDashboardToday(w http.ResponseWriter, r *http.Request) {
 	s.writeJSON(w, 200, apiOK(data))
 }
 
+// handleDashboardQuadrant responds to GET /api/dashboard/quadrant with events
+// organized into an Eisenhower matrix (urgent/important quadrants) for priority
+// visualization.
 func (s *Server) handleDashboardQuadrant(w http.ResponseWriter, r *http.Request) {
 	data, appErr := s.store.GetQuadrantData()
 	if appErr != nil {
@@ -1059,6 +1251,9 @@ func (s *Server) handleDashboardQuadrant(w http.ResponseWriter, r *http.Request)
 	s.writeJSON(w, 200, apiOK(data))
 }
 
+// handleDashboardProgress responds to GET /api/dashboard/progress with per-event
+// stage completion progress data, including total stages, completed/skipped
+// counts, and percentage.
 func (s *Server) handleDashboardProgress(w http.ResponseWriter, r *http.Request) {
 	data, appErr := s.store.GetProgressData()
 	if appErr != nil {

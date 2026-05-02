@@ -1,3 +1,16 @@
+// Package main implements the project management application.
+//
+// scheduler.go provides a cron-based scheduling engine that powers:
+//   - Periodic reminders (morning todo list, deadline warnings)
+//   - Review generation (evening review, weekly review)
+//   - Inbox digest and overdue detection
+//   - Automatic status progression for events and stages
+//   - Custom shell command execution on schedule
+//
+// All scheduled actions are configured via Config and registered into
+// a robfig/cron engine during Start(). The scheduler also runs a
+// per-minute deadline checker that auto-activates pending stages/events
+// and transitions active events to awaiting_completion when appropriate.
 package main
 
 import (
@@ -11,14 +24,32 @@ import (
 )
 
 // Scheduler manages scheduled actions using a cron engine.
+//
+// It holds a reference to the data Store, the application Config,
+// and a robfig/cron.Cron instance that dispatches registered functions
+// at their configured times. A stopCh channel is used to signal
+// graceful shutdown.
 type Scheduler struct {
-	cron    *cron.Cron
-	store   *Store
-	config  *Config
-	stopCh  chan struct{}
+	// cron is the underlying cron engine from robfig/cron.
+	cron *cron.Cron
+
+	// store provides access to the persistent data layer (events, stages,
+	// inbox, activity logs, etc.).
+	store *Store
+
+	// config holds the application configuration, including the list of
+	// scheduled actions, custom actions, and time aliases.
+	config *Config
+
+	// stopCh is closed when the scheduler has fully stopped.
+	stopCh chan struct{}
 }
 
-// NewScheduler creates a new scheduler.
+// NewScheduler creates a new Scheduler with the given Store and Config.
+//
+// It initializes an empty robfig/cron.Cron instance (with second-level
+// precision disabled — standard 5-field cron expressions) and a stop
+// channel for graceful shutdown signaling.
 func NewScheduler(store *Store, config *Config) *Scheduler {
 	return &Scheduler{
 		cron:   cron.New(),
@@ -28,7 +59,23 @@ func NewScheduler(store *Store, config *Config) *Scheduler {
 	}
 }
 
-// Start begins the scheduler.
+// Start begins the scheduler by registering all configured actions and
+// starting the cron engine. It performs the following steps:
+//
+//  1. Iterates over Config.ScheduledActions, resolves each action's time
+//     (converting "HH:MM" aliases to cron expressions), and registers
+//     the corresponding predefined action (e.g. morning_reminder, evening_review).
+//
+//  2. Iterates over Config.CustomActions, resolves their cron expressions
+//     (either directly from Cron field or via TimeAlias), and registers
+//     each for shell-based execution.
+//
+//  3. Registers a per-minute deadline checker ("* * * * *") that calls
+//     checkDeadlines to auto-activate stages/events and transition
+//     active events to awaiting_completion.
+//
+//  4. Starts the underlying cron engine, which begins dispatching
+//     registered functions at their scheduled times.
 func (sc *Scheduler) Start() {
 	// Register all scheduled actions
 	for _, sa := range sc.config.ScheduledActions {
@@ -81,13 +128,20 @@ func (sc *Scheduler) Start() {
 	sc.cron.Start()
 }
 
-// Stop stops the scheduler.
+// Stop gracefully stops the scheduler. It stops the underlying cron engine,
+// waits for all currently running jobs to finish, and closes the stopCh
+// channel to signal that shutdown is complete.
 func (sc *Scheduler) Stop() {
 	ctx := sc.cron.Stop()
 	<-ctx.Done()
 	close(sc.stopCh)
 }
 
+// executeAction dispatches a predefined scheduled action by name.
+//
+// It maps the action string (e.g. "morning_reminder", "evening_review")
+// to the corresponding handler method. After execution, it logs the
+// action to the activity log for audit purposes.
 func (sc *Scheduler) executeAction(action string) {
 	now := NowStr()
 	operator := sc.config.User.Name
@@ -110,6 +164,14 @@ func (sc *Scheduler) executeAction(action string) {
 	sc.store.LogActivity("schedule_execute", "action", action, fmt.Sprintf("执行调度动作: %s", action), operator)
 }
 
+// doMorningReminder generates a morning todo list and sends it to the inbox.
+//
+// It retrieves today's active stages via GetTodayData, then builds a
+// formatted reminder listing each stage with its priority mark, event name,
+// stage name, deadline status (if today), and overdue days (if any).
+// A summary line is appended showing total items, overdue count, and
+// today's deadline count. The result is stored as an inbox item of type
+// "reminder".
 func (sc *Scheduler) doMorningReminder(now, operator string) {
 	today := TodayStr()
 	data, err := sc.store.GetTodayData()
@@ -137,6 +199,12 @@ func (sc *Scheduler) doMorningReminder(now, operator string) {
 	sc.store.CreateInbox("reminder", content, nil, nil)
 }
 
+// doEveningReview generates an end-of-day activity summary and sends it to the inbox.
+//
+// It fetches all activity logs for today, then counts operations by type:
+// "create" (new items), "status_change" (completions/moves), and "update"
+// (modifications). The counts are formatted into a brief review message
+// and stored as an inbox item of type "suggestion".
 func (sc *Scheduler) doEveningReview(now, operator string) {
 	today := TodayStr()
 	// Get today's activity logs
@@ -158,6 +226,13 @@ func (sc *Scheduler) doEveningReview(now, operator string) {
 	sc.store.CreateInbox("suggestion", content, nil, nil)
 }
 
+// doDeadlineWarning checks for events and stages whose deadline falls within
+// the next 24 hours and sends inbox reminders for each.
+//
+// It iterates all non-terminal events, and for each event whose deadline
+// is between today and tomorrow (inclusive), it creates a "reminder" inbox
+// item. It also checks each event's non-terminal stages for upcoming
+// deadlines, creating separate reminders for those as well.
 func (sc *Scheduler) doDeadlineWarning(now, operator string) {
 	tomorrow := time.Now().AddDate(0, 0, 1).Format("2006-01-02")
 	today := TodayStr()
@@ -186,6 +261,12 @@ func (sc *Scheduler) doDeadlineWarning(now, operator string) {
 	}
 }
 
+// doWeeklyReview generates a weekly status-change summary and sends it to the inbox.
+//
+// It calculates the start of the current week (Sunday), fetches all
+// "status_change" activity logs since that date, and counts completions,
+// jumps, and abandonments based on the change summary text. The result
+// is stored as an inbox item of type "suggestion".
 func (sc *Scheduler) doWeeklyReview(now, operator string) {
 	weekStart := time.Now().AddDate(0, 0, -int(time.Now().Weekday())).Format("2006-01-02")
 	logs, _ := sc.store.ListActivityLogs(LogFilter{From: weekStart, Operation: "status_change"})
@@ -205,6 +286,12 @@ func (sc *Scheduler) doWeeklyReview(now, operator string) {
 	sc.store.CreateInbox("suggestion", content, nil, nil)
 }
 
+// doInboxDigest summarizes unread inbox items and sends a digest notification.
+//
+// It lists all unread inbox items. If any exist, it checks whether a
+// digest message (containing "未读站内信") already exists to avoid creating
+// a feedback loop of digest-of-digest messages. If no prior digest is found,
+// it creates a new "suggestion" inbox item with the unread count.
 func (sc *Scheduler) doInboxDigest(now, operator string) {
 	items, _ := sc.store.ListInbox("", true)
 	if len(items) > 0 {
@@ -219,6 +306,12 @@ func (sc *Scheduler) doInboxDigest(now, operator string) {
 	}
 }
 
+// doOverdueCheck detects events that have passed their deadline without reaching
+// a terminal status, and sends overdue notifications to the inbox.
+//
+// It iterates all events, comparing each event's deadline to today's date.
+// For non-terminal events whose deadline is in the past, it calculates
+// the number of overdue days and creates an "overdue" inbox item.
 func (sc *Scheduler) doOverdueCheck(now, operator string) {
 	today := TodayStr()
 	events, _ := sc.store.ListEvents(EventFilter{})
@@ -231,6 +324,24 @@ func (sc *Scheduler) doOverdueCheck(now, operator string) {
 	}
 }
 
+// checkDeadlines performs automatic status progression based on dates and
+// completion state. It runs every minute and handles three cases:
+//
+//  1. Stage activation: pending stages whose plan_date <= today are
+//     automatically set to active status.
+//
+//  2. Event activation: pending events whose plan_start_date <= today are
+//     automatically set to active status, with an activity log entry.
+//
+//  3. Event awaiting_completion transition: active events are checked for
+//     two conditions:
+//     a) For "once" type events: if all stages are completed or skipped,
+//        the event transitions to awaiting_completion and an inbox suggestion
+//        is created.
+//     b) If the event's deadline <= today and the event has at least one
+//        stage, it transitions to awaiting_completion. If no stages exist,
+//        only an overdue notification is sent (the user hasn't started
+//        working on it yet).
 func (sc *Scheduler) checkDeadlines() {
 	today := TodayStr()
 	operator := sc.config.User.Name
@@ -308,6 +419,16 @@ func (sc *Scheduler) checkDeadlines() {
 	}
 }
 
+// executeCustomAction runs a user-defined shell command as a scheduled action.
+//
+// It executes the command specified in CustomAction.Command via "sh -c" with
+// the working directory set to the store's data directory. A context-based
+// timeout is applied (defaulting to 30 seconds if not specified) to prevent
+// runaway processes.
+//
+// On success, the action is logged to the activity log. On failure, an
+// "error" inbox item is created with the error details and command output,
+// and the failure is logged.
 func (sc *Scheduler) executeCustomAction(ca CustomAction) {
 	operator := sc.config.User.Name
 	timeout := ca.Timeout
@@ -334,9 +455,19 @@ func (sc *Scheduler) executeCustomAction(ca CustomAction) {
 	}
 }
 
-// TimeAliasToCron converts a time alias (HH:MM) to a cron expression.
-// "09:00" → "0 9 * * *" (minute=0, hour=9)
-// "16:30" → "30 16 * * *" (minute=30, hour=16)
+// TimeAliasToCron converts a time alias in "HH:MM" format to a standard
+// 5-field cron expression.
+//
+// The conversion extracts the hour and minute components and places them
+// into cron's "minute hour dom month dow" format, with day-of-month,
+// month, and day-of-week set to wildcard (*).
+//
+// Examples:
+//
+//	"09:00" → "0 9 * * *"   (every day at 09:00)
+//	"16:30" → "30 16 * * *"  (every day at 16:30)
+//
+// If the input is not a valid 5-character HH:MM string, it is returned as-is.
 func TimeAliasToCron(alias string) string {
 	if len(alias) == 5 && alias[2] == ':' {
 		return fmt.Sprintf("%s %s * * *", alias[3:5], alias[0:2])
@@ -344,7 +475,19 @@ func TimeAliasToCron(alias string) string {
 	return alias
 }
 
-// NextCronDate returns the next date matching the calendar rule after the given date.
+// NextCronDate returns the next date (in "2006-01-02" format) matching the
+// given calendar rule that falls after afterDate.
+//
+// The rule can be a preset name (e.g. "daily", "weekdays", "monthly:first")
+// or a standard cron expression. It uses CalendarRuleToCron to convert the
+// rule to a cron expression, then uses robfig/cron's parser to compute the
+// next matching time.
+//
+// A special case is made for "monthly:last", which cannot be expressed as a
+// standard cron expression and is handled by nextMonthlyLast.
+//
+// If afterDate is empty, today's date is used as the starting point.
+// Returns an empty string if the rule is invalid or cannot be parsed.
 func NextCronDate(rule, afterDate string) string {
 	if afterDate == "" {
 		afterDate = TodayStr()
@@ -376,6 +519,13 @@ func NextCronDate(rule, afterDate string) string {
 }
 
 // nextMonthlyLast finds the next last-day-of-month after the given date.
+//
+// It first checks the current month's last day. If that day is still in the
+// future relative to 'after', it returns that date. Otherwise, it returns
+// the last day of the next month.
+//
+// This is needed because "monthly:last" cannot be represented as a standard
+// cron expression (last day varies between 28-31).
 func nextMonthlyLast(after time.Time) string {
 	// Start from the first of next month, then go to last day
 	year, month, _ := after.Date()
@@ -389,7 +539,25 @@ func nextMonthlyLast(after time.Time) string {
 	return lastDay.Format("2006-01-02")
 }
 
-// CalendarRuleToCron converts a calendar rule to a cron expression.
+// CalendarRuleToCron converts a human-readable calendar rule preset to a
+// standard 5-field cron expression.
+//
+// Supported presets:
+//
+//	"daily"         → "0 0 * * *"       (every day at midnight)
+//	"weekdays"      → "0 0 * * 1-5"     (Monday through Friday)
+//	"weekends"      → "0 0 * * 0,6"     (Saturday and Sunday)
+//	"mon".."sun"    → "0 0 * * N"       (specific weekday)
+//	"monthly:first" → "0 0 1 * *"       (1st of every month)
+//	"monthly:15"    → "0 0 15 * *"      (15th of every month)
+//	"monthly:last"  → "" (handled specially by NextCronDate/nextMonthlyLast)
+//	"quarterly"     → "0 0 1 1,4,7,10 *" (1st of Jan, Apr, Jul, Oct)
+//	"yearly"        → "0 0 1 1 *"       (January 1st)
+//	"biweekly"      → "0 0 1,15 * *"    (1st and 15th of every month)
+//
+// If the rule is not a recognized preset, it is validated as a raw cron
+// expression. Returns an empty string if the rule is neither a valid preset
+// nor a valid cron expression.
 func CalendarRuleToCron(rule string) string {
 	presets := map[string]string{
 		"daily":         "0 0 * * *",
@@ -421,5 +589,3 @@ func CalendarRuleToCron(rule string) string {
 
 	return ""
 }
-
-
