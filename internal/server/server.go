@@ -14,6 +14,7 @@ import (
 	"taskflow/internal/model"
 	"taskflow/internal/scheduler"
 	"taskflow/internal/store"
+	"taskflow/internal/web"
 )
 
 // Server 是 HTTP 应用服务器，处理 TaskFlow 守护进程的所有 API 请求。
@@ -220,6 +221,10 @@ func (s *Server) buildMux() *http.ServeMux {
 
 	// 数据备份端点。
 	mux.HandleFunc("GET /api/backup/export", s.handleBackupExport)
+
+	// Web UI 静态文件服务（catch-all，放最后）。
+	webHandler := web.Handler("/api")
+	mux.Handle("/{path...}", webHandler)
 
 	return mux
 }
