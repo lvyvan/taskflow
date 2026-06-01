@@ -17,7 +17,7 @@
 - [配置管理](#配置管理)
 - [REST API](#rest-api)
 - [数据存储](#数据存储)
-- [数据导出](#数据导出)
+- [数据导出与备份](#数据导出与备份)
 - [开发指南](#开发指南)
 
 ---
@@ -206,6 +206,10 @@ taskflow
 │   ├── log [filters] [--format md|json|csv]
 │   └── tags [--format md|json|csv]
 │
+├── backup                          # 数据库备份与恢复
+│   ├── export <path>               # 导出完整数据库备份
+│   └── import <path>               # 从备份恢复（需先停止 daemon）
+│
 ├── config                          # 配置管理
 │   ├── show
 │   ├── set <key> <value>
@@ -257,13 +261,11 @@ taskflow
 **输出示例：**
 
 ```
-═══ Event List ═══
-
-  [!!] ▶ active
+  #1  [!!] ▶ active
   产品需求评审
   分类: work  截止: 2025-01-20  标签: product, Q1
 
-  [!-] ◷ awaiting_completion
+  #2  [!-] ◷ awaiting_completion
   学习 Rust 所有权机制
   分类: study  截止: 2025-01-14  ⚠ 超期3天
 
@@ -361,17 +363,17 @@ taskflow
 **输出示例：**
 
 ```
-═══ Stages · 产品需求评审 ═══
+═══ Event #1 的阶段: 产品需求评审 ═══
 
   [██████████████░░░░░░░░] 67% (2/3)
 
-  ● completed  需求收集
+  #1  ● completed  需求收集
     计划: 2025-01-10  截止: 2025-01-12  日志: 3条
 
-  ● completed  方案设计
+  #2  ● completed  方案设计
     计划: 2025-01-12  截止: 2025-01-15  日志: 5条
 
-  ▶ active     评审会议
+  #3  ▶ active     评审会议
     计划: 2025-01-16  截止: 2025-01-20  日志: 1条
 
   共 3 个阶段 │ completed: 2  active: 1
@@ -403,17 +405,17 @@ taskflow
 **输出示例：**
 
 ```
-═══ Today · 2025-01-15 Wed ═══
+═══ 今日视图: 2025-01-15 (Wed) ═══
 
-  [!!] ▶ active
-  产品需求评审
+  #5  [!!] ▶ active
+  产品需求评审  (Event #1)
   阶段: 评审材料准备  截止: 2025-01-15
 
-  [!!] ▶ active
-  学习 Rust 所有权机制
+  #8  [!!] ▶ active
+  学习 Rust 所有权机制  (Event #2)
   阶段: 第3章练习  截止: 2025-01-14  ⚠ 超期1天
 
-  共 3 项待办 │ 超期: 1 │ 今日截止: 2
+  共 2 个 │ 待办: 2  │ 今日截止: 1  │ 超期: 1
 ```
 
 ### inbox — 站内信管理
@@ -449,6 +451,26 @@ taskflow
 ./taskflow log list --object-id 1
 ./taskflow log show 1
 ```
+
+### backup — 数据库备份与恢复
+
+```bash
+# 导出完整数据库备份（VACUUM INTO，独立文件无 WAL 依赖）
+./taskflow backup export ~/backups/taskflow_2025-01-15.db
+
+# 从备份恢复（需先停止 daemon）
+./taskflow daemon stop
+./taskflow backup import ~/backups/taskflow_2025-01-15.db
+./taskflow daemon start
+```
+
+**导入流程：**
+1. 验证文件为合法 SQLite 文件（文件头检查）
+2. 执行 `PRAGMA integrity_check` 验证数据完整性
+3. 检查 daemon 是否在运行（需先停止）
+4. 自动备份当前数据库为 `data.db.bak`
+5. 替换数据库文件并清理 WAL/SHM 残留
+6. 若导入失败，自动恢复备份
 
 ### config — 配置管理
 
@@ -815,7 +837,7 @@ stage.reminder > event.default_reminder > global reminder_defaults
 
 **错误码：** `code` 复用 HTTP 状态码语义（0=成功, 400=参数错误, 404=不存在, 409=冲突, 500=内部错误, 503=不可用）
 
-### 端点清单（43 个）
+### 端点清单（44 个）
 
 #### 事件
 
@@ -849,6 +871,12 @@ stage.reminder > event.default_reminder > global reminder_defaults
 | `POST` | `/api/stages/:id/skip` | 跳过（终态） |
 | `POST` | `/api/stages/:id/log` | 追加进展日志 |
 
+#### 备份
+
+| 方法 | 路径 | 说明 |
+|------|------|------|
+| `GET` | `/api/backup/export` | 导出完整数据库备份（VACUUM INTO） |
+
 #### 标签、站内信、活动日志、配置、导出、仪表盘
 
 参见上方完整命令树，每个 CLI 命令对应一个 REST API 端点。
@@ -866,7 +894,10 @@ stage.reminder > event.default_reminder > global reminder_defaults
 ├── taskflow.pid                # PID 文件（运行时）
 ├── history                     # 交互式 shell 命令历史
 └── data/
-    └── data.db                 # SQLite 主数据库
+    ├── data.db                 # SQLite 主数据库
+    ├── data.db-wal             # WAL 文件（运行时，SQLite 自动管理）
+    ├── data.db-shm             # 共享内存文件（运行时，SQLite 自动管理）
+    └── data.db.bak             # 导入前自动备份（仅在执行 backup import 时生成）
 ```
 
 ### 数据库表
@@ -890,13 +921,22 @@ stage.reminder > event.default_reminder > global reminder_defaults
 - `inbox`：type, is_read, is_deleted, created_at
 - `activity_logs`：timestamp, operation, object_type, object_id
 
+**复合索引（调度器优化）：**
+
+- `idx_stages_pending_plan`：`stages(is_deleted, status, plan_date)` — 加速截止日期检查中的阶段激活查询
+- `idx_events_active_deadline`：`events(is_deleted, status, deadline)` — 加速活跃事件的截止日期查询
+
 ### 并发策略
 
 C/S 架构下守护进程是唯一数据库访问者，无应用层并发冲突。SQLite 使用 WAL 模式，busy_timeout 5000ms。
 
 ---
 
-## 数据导出
+## 数据导出与备份
+
+### CSV/JSON/Markdown 导出
+
+导出部分数据用于分享、Excel 查看等场景：
 
 ```bash
 ./taskflow export event 1 --format md       # 导出单个事件
@@ -913,6 +953,27 @@ C/S 架构下守护进程是唯一数据库访问者，无应用层并发冲突�
 | `json` | 结构化数据 | 全部 |
 | `csv` | UTF-8 with BOM | 除 report 外 |
 
+### 完整数据库备份
+
+使用 `VACUUM INTO` 生成独立的 SQLite 数据库文件，保留所有表、索引、触发器和数据完整性：
+
+```bash
+# 导出备份
+./taskflow backup export ~/backups/taskflow_$(date +%Y%m%d).db
+
+# 恢复备份
+./taskflow daemon stop
+./taskflow backup import ~/backups/taskflow_20250115.db
+./taskflow daemon start
+```
+
+| 方式 | CSV/Markdown 导出 | 数据库备份 |
+|------|-------------------|-----------|
+| 数据完整性 | 部分（4 种实体） | 完整（所有表+索引+FTS） |
+| 格式 | CSV/JSON/Markdown | SQLite .db |
+| 可恢复性 | 不可直接恢复 | 直接恢复 |
+| 用途 | 分享、Excel 查看 | 备份、迁移、灾难恢复 |
+
 ---
 
 ## 开发指南
@@ -926,20 +987,34 @@ go test -v ./...                        # 全部测试
 go test -v -run TestCreateEvent         # 指定测试
 go test -race ./...                     # 竞态检测
 go test -cover ./...                    # 覆盖率
+go test -coverprofile=coverage.out ./...
+go tool cover -func=coverage.out
 ```
+
+**测试覆盖：**
+
+| 测试文件 | 测试数 | 覆盖内容 |
+|---------|--------|---------|
+| `model/transition_test.go` | 4 | 状态机全矩阵、终态锁定 |
+| `model/util_test.go` | 10 | 优先级、日期差、FTS 清洗、验证函数 |
+| `store/event_store_test.go` | 28 | CRUD、状态转换、跳转环检测、延期、重开 |
+| `store/stage_store_test.go` | 14 | CRUD、自动进度推进、跳过、激活 |
+| `store/inbox_store_test.go` | 13 | CRUD、HasToday 去重、过滤 |
+
+共 **69 个测试用例**，覆盖 model 层状态机和 store 层核心业务逻辑。
 
 ### 项目结构概览
 
-| 包 | 职责 | 文件数 |
-|---|------|--------|
-| `model` | 数据模型、状态机、校验 | 9 |
-| `config` | 配置加载/保存、路径管理 | 3 |
-| `store` | SQLite 数据访问层 | 8 |
-| `server` | HTTP API 服务器（43 个端点） | 10 |
-| `scheduler` | 定时调度引擎 | 4 |
-| `client` | HTTP 客户端（UDS+TCP 回退） | 2 |
-| `cli` | Cobra 命令定义（53 个子命令） | 12 |
-| `cli/render` | 终端渲染（竖版卡片布局） | 10 |
+| 包 | 职责 | 源文件 | 测试文件 |
+|---|------|--------|---------|
+| `model` | 数据模型、状态机、校验 | 9 | 2 |
+| `config` | 配置加载/保存、路径管理 | 3 | — |
+| `store` | SQLite 数据访问层 | 8 | 4 |
+| `server` | HTTP API 服务器（44 个端点） | 11 | — |
+| `scheduler` | 定时调度引擎 | 4 | — |
+| `client` | HTTP 客户端（UDS+TCP 回退） | 2 | — |
+| `cli` | Cobra 命令定义 | 13 | — |
+| `cli/render` | 终端渲染（竖版卡片布局） | 10 | — |
 
 ### 关键设计决策
 

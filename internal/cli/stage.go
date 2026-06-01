@@ -77,7 +77,7 @@ func newStageListCmd() *cobra.Command {
 				stages = append(stages, stage)
 			}
 
-			render.StageList(os.Stdout, eventName, stages)
+			render.StageList(os.Stdout, eventID, eventName, stages)
 			return nil
 		},
 	}

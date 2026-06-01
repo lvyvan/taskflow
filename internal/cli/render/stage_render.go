@@ -11,9 +11,9 @@ import (
 )
 
 // StageList 渲染阶段列表（垂直卡片布局）。
-func StageList(w io.Writer, eventName string, stages []model.Stage) {
+func StageList(w io.Writer, eventID string, eventName string, stages []model.Stage) {
 	headerColor := color.New(color.FgCyan, color.Bold)
-	fmt.Fprintf(w, "═══ 事件: %s ═══\n", Sprint(headerColor, eventName))
+	fmt.Fprintf(w, "═══ Event #%s 的阶段: %s ═══\n", eventID, Sprint(headerColor, eventName))
 	fmt.Fprintln(w)
 
 	if len(stages) == 0 {
@@ -45,7 +45,7 @@ func StageList(w io.Writer, eventName string, stages []model.Stage) {
 	// 阶段卡片
 	for _, s := range stages {
 		statusDisplay := StatusIcon(string(s.Status)) + " " + string(s.Status)
-		fmt.Fprintf(w, "  %-12s %s\n", statusDisplay, s.Name)
+		fmt.Fprintf(w, "  #%d  %-12s %s\n", s.ID, statusDisplay, s.Name)
 
 		// Line 2: 计划日期 + 截止日期 + 日志数
 		logCount := 0

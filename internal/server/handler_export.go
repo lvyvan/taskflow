@@ -49,7 +49,7 @@ func (s *Server) handleExportEvents(w http.ResponseWriter, r *http.Request) {
 		Status:   q.Get("status"),
 		Category: q.Get("category"),
 	}
-	events, _ := s.store.ListEvents(filter)
+	events, _, _ := s.store.ListEvents(filter)
 
 	switch format {
 	case "json":
@@ -111,7 +111,7 @@ func (s *Server) handleExportReport(w http.ResponseWriter, r *http.Request) {
 	}
 
 	filter := model.EventFilter{From: from, To: to}
-	events, _ := s.store.ListEvents(filter)
+	events, _, _ := s.store.ListEvents(filter)
 	pe, _ := s.store.GetProgressData()
 
 	// 按状态统计，使用固定顺序遍历确保输出确定性
@@ -167,7 +167,7 @@ func (s *Server) handleExportLog(w http.ResponseWriter, r *http.Request) {
 	format := r.URL.Query().Get("format")
 	q := r.URL.Query()
 	filter := model.LogFilter{Operation: q.Get("operation"), ObjectType: q.Get("object_type")}
-	logs, _ := s.store.ListActivityLogs(filter)
+	logs, _, _ := s.store.ListActivityLogs(filter)
 
 	switch format {
 	case "json":

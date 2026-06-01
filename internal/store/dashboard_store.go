@@ -41,8 +41,17 @@ type QuadrantData struct {
 
 // QuadrantInfo 表示单个象限的统计信息。
 type QuadrantInfo struct {
-	Count   int      `json:"count"`
-	Preview []string `json:"preview"`
+	Count   int             `json:"count"`
+	Preview []string        `json:"preview"`
+	Events  []QuadrantEvent `json:"events"`
+}
+
+// QuadrantEvent 表示四象限中的单个事件摘要。
+type QuadrantEvent struct {
+	ID       int64  `json:"id"`
+	Name     string `json:"name"`
+	Deadline string `json:"deadline"`
+	Status   string `json:"status"`
 }
 
 // ProgressEvent 表示单个事件的进度摘要。
@@ -128,19 +137,20 @@ func (s *Store) GetQuadrantData() (*QuadrantData, *model.AppError) {
 	data := &QuadrantData{Quadrants: map[string]QuadrantInfo{}}
 	keys := []string{"important_urgent", "important_not_urgent", "not_important_urgent", "not_important_not_urgent"}
 	for _, k := range keys {
-		data.Quadrants[k] = QuadrantInfo{Preview: []string{}}
+		data.Quadrants[k] = QuadrantInfo{Preview: []string{}, Events: []QuadrantEvent{}}
 	}
 
-	rows, err := s.db.Query("SELECT name, important, urgent FROM events WHERE is_deleted=0 AND status NOT IN ('completed','jumped','abandoned')")
+	rows, err := s.db.Query("SELECT id, name, status, deadline, important, urgent FROM events WHERE is_deleted=0 AND status NOT IN ('completed','jumped','abandoned')")
 	if err != nil {
 		return data, nil
 	}
 	defer rows.Close()
 
 	for rows.Next() {
-		var name string
+		var id int64
+		var name, status, deadline string
 		var imp, urg int
-		rows.Scan(&name, &imp, &urg)
+		rows.Scan(&id, &name, &status, &deadline, &imp, &urg)
 		var key string
 		switch {
 		case imp == 1 && urg == 1:
@@ -157,6 +167,7 @@ func (s *Store) GetQuadrantData() (*QuadrantData, *model.AppError) {
 		if len(info.Preview) < 3 {
 			info.Preview = append(info.Preview, name)
 		}
+		info.Events = append(info.Events, QuadrantEvent{ID: id, Name: name, Deadline: deadline, Status: status})
 		data.Quadrants[key] = info
 	}
 	return data, nil

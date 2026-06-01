@@ -2,6 +2,7 @@ package server
 
 import (
 	"net/http"
+	"strconv"
 
 	"taskflow/internal/model"
 )
@@ -32,12 +33,22 @@ func (s *Server) handleListEvents(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	events, appErr := s.store.ListEvents(filter)
+	// 分页参数
+	if p, _ := strconv.Atoi(q.Get("page")); p > 0 {
+		filter.Pagination.Page = p
+		filter.Pagination.PageSize, _ = strconv.Atoi(q.Get("page_size"))
+	}
+
+	events, total, appErr := s.store.ListEvents(filter)
 	if appErr != nil {
 		s.writeJSON(w, int(appErr.Code), apiError(int(appErr.Code), appErr.Message))
 		return
 	}
-	s.writeJSON(w, 200, apiOK(events))
+	if !filter.Pagination.IsEmpty() {
+		s.writeJSON(w, 200, apiOK(model.NewPageResult(events, total, filter.Pagination.Page, filter.Pagination.PageSize)))
+	} else {
+		s.writeJSON(w, 200, apiOK(events))
+	}
 }
 
 // handleCreateEvent 响应 POST /api/events，创建新事件。

@@ -218,6 +218,9 @@ func (s *Server) buildMux() *http.ServeMux {
 	mux.HandleFunc("GET /api/dashboard/quadrant", s.handleDashboardQuadrant)
 	mux.HandleFunc("GET /api/dashboard/progress", s.handleDashboardProgress)
 
+	// 数据备份端点。
+	mux.HandleFunc("GET /api/backup/export", s.handleBackupExport)
+
 	return mux
 }
 

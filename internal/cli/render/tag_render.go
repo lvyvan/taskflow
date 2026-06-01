@@ -23,8 +23,8 @@ func TagList(w io.Writer, tags []model.Tag, eventCounts map[int64]int) {
 			count = c
 		}
 
-		// Line 1: tag name
-		fmt.Fprintf(w, "  %s\n", tag.Name)
+		// Line 1: ID + tag name
+		fmt.Fprintf(w, "  #%d  %s\n", tag.ID, tag.Name)
 
 		// Line 2: description + color + event count (only if has extra info)
 		hasDesc := tag.Description != ""

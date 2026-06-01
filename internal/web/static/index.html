@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>TaskFlow</title>
+  <link rel="stylesheet" href="/css/style.css">
+</head>
+<body>
+  <div class="app">
+    <nav class="nav">
+      <a class="nav-item" href="#/" data-page="today" title="今日视图">📅</a>
+      <a class="nav-item" href="#/events" data-page="events" title="事件">📋</a>
+      <a class="nav-item" href="#/quadrant" data-page="quadrant" title="四象限">📊</a>
+      <a class="nav-item" href="#/progress" data-page="progress" title="进度">📈</a>
+      <a class="nav-item" href="#/inbox" data-page="inbox" title="站内信">✉️</a>
+      <a class="nav-item" href="#/tags" data-page="tags" title="标签">🏷️</a>
+      <a class="nav-item" href="#/logs" data-page="logs" title="日志">📝</a>
+      <div class="nav-spacer"></div>
+      <a class="nav-item" href="#/settings" data-page="settings" title="设置">⚙️</a>
+    </nav>
+    <main class="main" id="content">
+      <div class="loading">加载中...</div>
+    </main>
+  </div>
+  <div id="modal-root"></div>
+  <div id="toast-root"></div>
+  <script src="/js/api.js"></script>
+  <script src="/js/components.js"></script>
+  <script src="/js/pages.js"></script>
+  <script src="/js/app.js"></script>
+</body>
+</html>

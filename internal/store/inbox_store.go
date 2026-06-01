@@ -14,21 +14,33 @@ func (s *Store) CreateInbox(msgType, content string, eventID, stageID *int64) {
 }
 
 // ListInbox 根据过滤条件查询收件箱消息，按创建时间降序排列。
-func (s *Store) ListInbox(msgType string, unreadOnly bool) ([]model.Inbox, *model.AppError) {
-	query := "SELECT id, type, content, related_event_id, related_stage_id, is_read, is_deleted, deleted_at, created_at FROM inbox WHERE is_deleted=0"
+// 返回 (消息列表, 总数, 错误)。若 pagination 为空则不分页。
+func (s *Store) ListInbox(msgType string, unreadOnly bool, pagination model.Pagination) ([]model.Inbox, int, *model.AppError) {
+	where := " WHERE is_deleted=0"
 	args := []any{}
 	if msgType != "" {
-		query += " AND type=?"
+		where += " AND type=?"
 		args = append(args, msgType)
 	}
 	if unreadOnly {
-		query += " AND is_read=0"
+		where += " AND is_read=0"
 	}
-	query += " ORDER BY created_at DESC"
+
+	// COUNT 查询
+	var total int
+	s.db.QueryRow("SELECT COUNT(*) FROM inbox"+where, args...).Scan(&total)
+
+	// 主查询
+	query := "SELECT id, type, content, related_event_id, related_stage_id, is_read, is_deleted, deleted_at, created_at FROM inbox" + where + " ORDER BY created_at DESC"
+	if !pagination.IsEmpty() {
+		pagination.Normalize()
+		query += " LIMIT ? OFFSET ?"
+		args = append(args, pagination.PageSize, pagination.Offset())
+	}
 
 	rows, err := s.db.Query(query, args...)
 	if err != nil {
-		return nil, &model.AppError{Code: model.ErrInternal, Message: err.Error()}
+		return nil, 0, &model.AppError{Code: model.ErrInternal, Message: err.Error()}
 	}
 	defer rows.Close()
 
@@ -49,7 +61,7 @@ func (s *Store) ListInbox(msgType string, unreadOnly bool) ([]model.Inbox, *mode
 		}
 		items = append(items, m)
 	}
-	return items, nil
+	return items, total, nil
 }
 
 // GetInbox 根据 ID 查询单条收件箱消息，软删除的消息视为不存在。

@@ -1,18 +1,32 @@
 package server
 
-import "net/http"
+import (
+	"net/http"
+	"strconv"
+
+	"taskflow/internal/model"
+)
 
 // handleListInbox 响应 GET /api/inbox，返回站内信消息，
 // 可选按类型和未读状态过滤。查询参数：type（消息类型过滤）、
 // unread（布尔值，"true" 仅显示未读消息）。
 func (s *Server) handleListInbox(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
-	items, appErr := s.store.ListInbox(q.Get("type"), q.Get("unread") == "true")
+	var pagination model.Pagination
+	if p, _ := strconv.Atoi(q.Get("page")); p > 0 {
+		pagination.Page = p
+		pagination.PageSize, _ = strconv.Atoi(q.Get("page_size"))
+	}
+	items, total, appErr := s.store.ListInbox(q.Get("type"), q.Get("unread") == "true", pagination)
 	if appErr != nil {
 		s.writeJSON(w, int(appErr.Code), apiError(int(appErr.Code), appErr.Message))
 		return
 	}
-	s.writeJSON(w, 200, apiOK(items))
+	if !pagination.IsEmpty() {
+		s.writeJSON(w, 200, apiOK(model.NewPageResult(items, total, pagination.Page, pagination.PageSize)))
+	} else {
+		s.writeJSON(w, 200, apiOK(items))
+	}
 }
 
 // handleGetInbox 响应 GET /api/inbox/{id}，返回指定站内信消息的完整详情。

@@ -71,6 +71,26 @@ func NewStore() (*Store, error) {
 // Close 关闭底层数据库连接池，应在应用退出时调用。
 func (s *Store) Close() error { return s.db.Close() }
 
+// NewStoreWithPath 使用指定的数据库文件路径创建 Store（供测试使用）。
+func NewStoreWithPath(dbPath string) (*Store, error) {
+	dir := filepath.Dir(dbPath)
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return nil, fmt.Errorf("创建数据目录失败: %w", err)
+	}
+
+	db, err := sql.Open("sqlite", dbPath+"?_journal_mode=WAL&_busy_timeout=5000")
+	if err != nil {
+		return nil, fmt.Errorf("打开数据库失败: %w", err)
+	}
+
+	s := &Store{db: db, dataDir: dir}
+	if err := s.migrate(); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("数据库迁移失败: %w", err)
+	}
+	return s, nil
+}
+
 // --- 数据库 Schema 与迁移 ---
 
 // migrate 执行数据库 schema 迁移，幂等创建所有表、索引、FTS5 虚拟表和触发器。
@@ -190,6 +210,9 @@ func (s *Store) migrate() error {
 		`CREATE INDEX IF NOT EXISTS idx_logs_operation ON activity_logs(operation)`,
 		`CREATE INDEX IF NOT EXISTS idx_logs_object_type ON activity_logs(object_type)`,
 		`CREATE INDEX IF NOT EXISTS idx_logs_object_id ON activity_logs(object_id)`,
+		// 复合索引：优化调度器的截止日期检查查询
+		`CREATE INDEX IF NOT EXISTS idx_stages_pending_plan ON stages(is_deleted, status, plan_date)`,
+		`CREATE INDEX IF NOT EXISTS idx_events_active_deadline ON events(is_deleted, status, deadline)`,
 	}
 	for _, idx := range indexes {
 		if _, err := s.db.Exec(idx); err != nil {

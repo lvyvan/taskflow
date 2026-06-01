@@ -80,7 +80,7 @@ func (sc *Scheduler) doMorningReminder(now, operator string) {
 // 统计结果格式化为简要回顾消息，存储为 "suggestion" 类型的站内信。
 func (sc *Scheduler) doEveningReview(now, operator string) {
 	today := model.TodayStr()
-	logs, _ := sc.store.ListActivityLogs(model.LogFilter{From: today, To: today})
+	logs, _, _ := sc.store.ListActivityLogs(model.LogFilter{From: today, To: today})
 
 	var created, completed, updated int
 	for _, l := range logs {
@@ -110,7 +110,7 @@ func (sc *Scheduler) doDeadlineWarning(now, operator string) {
 	today := model.TodayStr()
 
 	// 检查截止日期在 24 小时内的事件
-	events, _ := sc.store.ListEvents(model.EventFilter{})
+	events, _, _ := sc.store.ListEvents(model.EventFilter{})
 	for _, e := range events {
 		if e.Deadline >= today && e.Deadline <= tomorrow && !model.IsTerminal(e.Status) {
 			prefix := fmt.Sprintf("截止预警: 事件「%s」截止日期为 %s", e.Name, e.Deadline)
@@ -144,7 +144,7 @@ func (sc *Scheduler) doDeadlineWarning(now, operator string) {
 // 跳转和放弃的数量。结果存储为 "suggestion" 类型的站内信。
 func (sc *Scheduler) doWeeklyReview(now, operator string) {
 	weekStart := time.Now().AddDate(0, 0, -int(time.Now().Weekday())).Format("2006-01-02")
-	logs, _ := sc.store.ListActivityLogs(model.LogFilter{From: weekStart, Operation: "status_change"})
+	logs, _, _ := sc.store.ListActivityLogs(model.LogFilter{From: weekStart, Operation: "status_change"})
 
 	var completed, jumped, abandoned int
 	for _, l := range logs {
@@ -167,7 +167,7 @@ func (sc *Scheduler) doWeeklyReview(now, operator string) {
 // 包含"未读站内信"的摘要消息以避免产生摘要的摘要循环。
 // 若未发现先前的摘要，创建新的 "suggestion" 站内信显示未读数。
 func (sc *Scheduler) doInboxDigest(now, operator string) {
-	items, _ := sc.store.ListInbox("", true)
+	items, _, _ := sc.store.ListInbox("", true, model.Pagination{})
 	if len(items) > 0 {
 		// 检查是否最近已创建过摘要消息（避免反馈循环）
 		for _, item := range items {
@@ -189,7 +189,7 @@ func (sc *Scheduler) doInboxDigest(now, operator string) {
 // 使用 store.HasToday() 去重，避免重复创建相同提醒。
 func (sc *Scheduler) doOverdueCheck(now, operator string) {
 	today := model.TodayStr()
-	events, _ := sc.store.ListEvents(model.EventFilter{})
+	events, _, _ := sc.store.ListEvents(model.EventFilter{})
 	for _, e := range events {
 		if e.Deadline < today && !model.IsTerminal(e.Status) {
 			overdueDays := model.DaysBetween(e.Deadline, today)

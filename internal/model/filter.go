@@ -15,6 +15,7 @@ type EventFilter struct {
 	PlanTo       string
 	OverdueDays  int
 	Keyword      string
+	Pagination   Pagination
 }
 
 // LogFilter 定义活动日志查询的过滤条件。
@@ -24,4 +25,5 @@ type LogFilter struct {
 	ObjectID   string
 	From       string
 	To         string
+	Pagination Pagination
 }

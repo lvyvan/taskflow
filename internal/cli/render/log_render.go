@@ -26,7 +26,7 @@ func ActivityLogList(w io.Writer, logs []model.ActivityLog) {
 			object += "  #" + l.ObjectID
 		}
 
-		fmt.Fprintf(w, "  %-12s %s\n", opDisplay, object)
+		fmt.Fprintf(w, "  [Log #%d]  %-12s %s\n", l.ID, opDisplay, object)
 
 		// Line 2: change summary
 		if l.ChangeSummary != "" {

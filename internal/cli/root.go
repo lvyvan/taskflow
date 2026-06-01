@@ -56,6 +56,7 @@ func newRootCmd() *cobra.Command {
 		newTagCmd(),
 		newLogCmd(),
 		newExportCmd(),
+		newBackupCmd(),
 		newConfigCmd(),
 		newDaemonCmd(),
 	)

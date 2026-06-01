@@ -20,9 +20,9 @@ func InboxList(w io.Writer, items []model.Inbox) {
 	for _, item := range items {
 		// Line 1: read status icon + type
 		if item.IsRead == 0 {
-			fmt.Fprintf(w, "  %s %s\n", Sprint(color.New(color.FgYellow, color.Bold), "● 未读"), item.Type)
+			fmt.Fprintf(w, "  #%d  %s %s\n", item.ID, Sprint(color.New(color.FgYellow, color.Bold), "● 未读"), item.Type)
 		} else {
-			fmt.Fprintf(w, "  %s %s\n", Sprint(color.New(color.FgHiBlack), "○ 已读"), item.Type)
+			fmt.Fprintf(w, "  #%d  %s %s\n", item.ID, Sprint(color.New(color.FgHiBlack), "○ 已读"), item.Type)
 		}
 
 		// Line 2: content (no truncation)

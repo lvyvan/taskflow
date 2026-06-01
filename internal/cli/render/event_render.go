@@ -38,7 +38,7 @@ func EventList(w io.Writer, events []model.Event, tagMap map[int64][]string) {
 
 		statusDisplay := StatusIcon(string(e.Status)) + " " + string(e.Status)
 
-		fmt.Fprintf(w, "  %s %s\n", priorityDisplay, statusDisplay)
+		fmt.Fprintf(w, "  #%d  %s %s\n", e.ID, priorityDisplay, statusDisplay)
 
 		// Line 2: event name
 		fmt.Fprintf(w, "  %s\n", e.Name)

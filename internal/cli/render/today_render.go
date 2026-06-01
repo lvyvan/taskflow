@@ -45,10 +45,10 @@ func TodayView(w io.Writer, data *store.TodayData) {
 		priorityColor := PriorityColor(priority)
 		priorityDisplay := Sprint(priorityColor, priority)
 
-		fmt.Fprintf(w, "  %s ▶ active\n", priorityDisplay)
+		fmt.Fprintf(w, "  #%d  %s ▶ active\n", item.StageID, priorityDisplay)
 
-		// Line 2: event name
-		fmt.Fprintf(w, "  %s\n", item.EventName)
+		// Line 2: event name + event ID
+		fmt.Fprintf(w, "  %s  (Event #%d)\n", item.EventName, item.EventID)
 
 		// Line 3: stage name + deadline + optional overdue
 		parts := []string{}

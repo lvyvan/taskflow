@@ -114,75 +114,86 @@ func (s *Store) GetEvent(id int64) (*model.Event, *model.AppError) {
 }
 
 // ListEvents 根据过滤条件查询事件列表，返回所有符合条件的非删除事件。
-func (s *Store) ListEvents(filter model.EventFilter) ([]model.Event, *model.AppError) {
-	query := "SELECT " + eventColumns + " FROM events WHERE is_deleted=0"
+// 返回 (事件列表, 总数, 错误)。若 filter.Pagination 为空则不分页，返回全部数据。
+func (s *Store) ListEvents(filter model.EventFilter) ([]model.Event, int, *model.AppError) {
+	where := " WHERE is_deleted=0"
 	args := []any{}
 
 	if filter.Status != "" {
-		query += " AND status=?"
+		where += " AND status=?"
 		args = append(args, filter.Status)
 	}
 	if filter.Category != "" {
-		query += " AND category=?"
+		where += " AND category=?"
 		args = append(args, filter.Category)
 	}
 	if filter.Important {
-		query += " AND important=1"
+		where += " AND important=1"
 	}
 	if filter.Urgent {
-		query += " AND urgent=1"
+		where += " AND urgent=1"
 	}
 	if filter.From != "" {
-		query += " AND created_at>=?"
+		where += " AND created_at>=?"
 		args = append(args, filter.From)
 	}
 	if filter.To != "" {
-		query += " AND created_at<=?"
+		where += " AND created_at<=?"
 		args = append(args, filter.To+" 23:59:59")
 	}
 	if filter.DeadlineFrom != "" {
-		query += " AND deadline>=?"
+		where += " AND deadline>=?"
 		args = append(args, filter.DeadlineFrom)
 	}
 	if filter.DeadlineTo != "" {
-		query += " AND deadline<=?"
+		where += " AND deadline<=?"
 		args = append(args, filter.DeadlineTo)
 	}
 	if filter.PlanFrom != "" {
-		query += " AND plan_start_date>=?"
+		where += " AND plan_start_date>=?"
 		args = append(args, filter.PlanFrom)
 	}
 	if filter.PlanTo != "" {
-		query += " AND plan_start_date<=?"
+		where += " AND plan_start_date<=?"
 		args = append(args, filter.PlanTo)
 	}
-
 	if filter.Tag != "" {
-		query += " AND id IN (SELECT et.event_id FROM event_tags et JOIN tags t ON et.tag_id=t.id WHERE LOWER(t.name)=LOWER(?) AND t.is_deleted=0)"
+		where += " AND id IN (SELECT et.event_id FROM event_tags et JOIN tags t ON et.tag_id=t.id WHERE LOWER(t.name)=LOWER(?) AND t.is_deleted=0)"
 		args = append(args, filter.Tag)
 	}
-
 	if filter.OverdueDays > 0 {
 		cutoff := time.Now().AddDate(0, 0, -filter.OverdueDays).Format("2006-01-02")
-		query += " AND deadline<? AND status NOT IN ('completed','jumped','abandoned')"
+		where += " AND deadline<? AND status NOT IN ('completed','jumped','abandoned')"
 		args = append(args, cutoff)
 	}
-
 	if filter.Keyword != "" {
 		sanitized := model.SanitizeFTSQuery(filter.Keyword)
 		if sanitized != "" {
-			query += " AND id IN (SELECT rowid FROM events_fts WHERE events_fts MATCH ?)"
+			where += " AND id IN (SELECT rowid FROM events_fts WHERE events_fts MATCH ?)"
 			args = append(args, sanitized)
 		}
 	}
 
+	// COUNT 查询
+	var total int
+	countQuery := "SELECT COUNT(*) FROM events" + where
+	s.db.QueryRow(countQuery, args...).Scan(&total)
+
+	// 主查询
+	query := "SELECT " + eventColumns + " FROM events" + where
 	query += " ORDER BY CASE WHEN deadline < ? THEN 0 WHEN deadline = ? THEN 1 ELSE 2 END, CASE WHEN important=1 AND urgent=1 THEN 0 WHEN important=1 THEN 1 WHEN urgent=1 THEN 2 ELSE 3 END, deadline ASC"
 	today := model.TodayStr()
 	args = append(args, today, today)
 
+	if !filter.Pagination.IsEmpty() {
+		filter.Pagination.Normalize()
+		query += " LIMIT ? OFFSET ?"
+		args = append(args, filter.Pagination.PageSize, filter.Pagination.Offset())
+	}
+
 	rows, err := s.db.Query(query, args...)
 	if err != nil {
-		return nil, &model.AppError{Code: model.ErrInternal, Message: fmt.Sprintf("查询事件列表失败: %v", err)}
+		return nil, 0, &model.AppError{Code: model.ErrInternal, Message: fmt.Sprintf("查询事件列表失败: %v", err)}
 	}
 	defer rows.Close()
 
@@ -194,7 +205,7 @@ func (s *Store) ListEvents(filter model.EventFilter) ([]model.Event, *model.AppE
 		}
 		events = append(events, *e)
 	}
-	return events, nil
+	return events, total, nil
 }
 
 // UpdateEvent 对事件的部分字段进行更新（PATCH 语义）。
