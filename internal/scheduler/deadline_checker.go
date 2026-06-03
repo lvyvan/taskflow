@@ -17,10 +17,10 @@ import (
 //
 //  3. 事件 awaiting_completion 转换：检查活跃事件的两个条件：
 //     a) 对 "once" 类型事件：若所有阶段已完成或已跳过，
-//        事件转为 awaiting_completion 并创建站内信建议。
+//     事件转为 awaiting_completion 并创建站内信建议。
 //     b) 若事件的 deadline <= 今天且事件至少有一个阶段，
-//        事件转为 awaiting_completion。若无阶段，
-//        仅发送超期通知（用户尚未开始执行）。
+//     事件转为 awaiting_completion。若无阶段，
+//     仅发送超期通知（用户尚未开始执行）。
 //
 // 所有站内信创建前使用 store.HasToday() 去重，避免重复消息。
 func (sc *Scheduler) checkDeadlines() {

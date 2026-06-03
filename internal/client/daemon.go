@@ -19,7 +19,9 @@ func EnsureDaemon(c *APIClient) error {
 
 	fmt.Println("守护进程未运行，正在启动...")
 	cmd := exec.Command(os.Args[0], "daemon", "start")
-	cmd.Start()
+	if err := cmd.Start(); err != nil {
+		return fmt.Errorf("启动守护进程失败: %w", err)
+	}
 
 	// 轮询健康检查
 	for i := 0; i < 25; i++ {

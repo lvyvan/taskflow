@@ -2,6 +2,7 @@ package store
 
 import (
 	"fmt"
+	"strings"
 	"time"
 
 	"taskflow/internal/model"
@@ -88,6 +89,7 @@ func (s *Store) GetTodayData() (*TodayData, *model.AppError) {
 	}
 	defer rows.Close()
 
+	var eventIDs []int64
 	for rows.Next() {
 		var ts TodayStage
 		var eImportant, eUrgent, sImportant, sUrgent int
@@ -102,21 +104,39 @@ func (s *Store) GetTodayData() (*TodayData, *model.AppError) {
 		ts.Urgent = sUrgent == 1
 		ts.PriorityMark = model.PriorityMarker(sImportant, sUrgent)
 
-		tagRows, _ := s.db.Query("SELECT t.name FROM tags t JOIN event_tags et ON t.id=et.tag_id WHERE et.event_id=? AND t.is_deleted=0", ts.EventID)
-		if tagRows != nil {
-			for tagRows.Next() {
-				var name string
-				tagRows.Scan(&name)
-				ts.Tags = append(ts.Tags, name)
-			}
-			tagRows.Close()
-		}
-
 		if ts.Deadline != "" && ts.Deadline < today {
 			ts.OverdueDays = model.DaysBetween(ts.Deadline, today)
 		}
 
 		data.Stages = append(data.Stages, ts)
+		eventIDs = append(eventIDs, ts.EventID)
+	}
+
+	// 批量查询所有关联标签（避免 N+1 查询）
+	if len(eventIDs) > 0 {
+		tagsByEvent := make(map[int64][]string)
+		placeholders := strings.Repeat("?,", len(eventIDs))
+		placeholders = placeholders[:len(placeholders)-1]
+		tagArgs := make([]any, len(eventIDs))
+		for i, id := range eventIDs {
+			tagArgs[i] = id
+		}
+		tagRows, err := s.db.Query(
+			"SELECT et.event_id, t.name FROM tags t JOIN event_tags et ON t.id=et.tag_id WHERE et.event_id IN ("+placeholders+") AND t.is_deleted=0",
+			tagArgs...,
+		)
+		if err == nil {
+			defer tagRows.Close()
+			for tagRows.Next() {
+				var eid int64
+				var name string
+				tagRows.Scan(&eid, &name)
+				tagsByEvent[eid] = append(tagsByEvent[eid], name)
+			}
+		}
+		for i := range data.Stages {
+			data.Stages[i].Tags = tagsByEvent[data.Stages[i].EventID]
+		}
 	}
 
 	data.Summary.Total = len(data.Stages)

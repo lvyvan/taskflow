@@ -3,7 +3,7 @@ package model
 // validTransitions 定义允许的事件状态转换。
 var validTransitions = map[EventStatus]map[EventStatus]bool{
 	StatusPending:            {StatusActive: true, StatusAbandoned: true},
-	StatusActive:             {StatusPaused: true, StatusAwaitingCompletion: true},
+	StatusActive:             {StatusPaused: true, StatusAwaitingCompletion: true, StatusAbandoned: true},
 	StatusPaused:             {StatusActive: true, StatusAbandoned: true},
 	StatusAwaitingCompletion: {StatusCompleted: true, StatusJumped: true, StatusAbandoned: true, StatusActive: true},
 }

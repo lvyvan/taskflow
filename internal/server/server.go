@@ -79,7 +79,12 @@ func (s *Server) Start() error {
 	}
 	os.Chmod(socketPath, 0600)
 
-	s.udsServer = &http.Server{Handler: mux}
+	s.udsServer = &http.Server{
+		Handler:      mux,
+		ReadTimeout:  30 * time.Second,
+		WriteTimeout: 30 * time.Second,
+		IdleTimeout:  120 * time.Second,
+	}
 	go func() {
 		s.logger.Info("UDS 服务启动", "path", socketPath)
 		if err := s.udsServer.Serve(udsListener); err != nil && err != http.ErrServerClosed {
@@ -90,7 +95,13 @@ func (s *Server) Start() error {
 	// TCP 监听器——可选，由 config.Daemon.HTTPEnabled 控制。
 	if s.config.Daemon.HTTPEnabled {
 		addr := fmt.Sprintf("%s:%d", s.config.Daemon.HTTPHost, s.config.Daemon.HTTPPort)
-		s.tcpServer = &http.Server{Addr: addr, Handler: mux}
+		s.tcpServer = &http.Server{
+			Addr:         addr,
+			Handler:      mux,
+			ReadTimeout:  30 * time.Second,
+			WriteTimeout: 30 * time.Second,
+			IdleTimeout:  120 * time.Second,
+		}
 		go func() {
 			s.logger.Info("TCP 服务启动", "addr", addr)
 			if err := s.tcpServer.ListenAndServe(); err != nil && err != http.ErrServerClosed {

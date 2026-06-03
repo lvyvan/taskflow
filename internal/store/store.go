@@ -15,9 +15,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
-	"time"
 
-	cron "github.com/robfig/cron/v3"
 	_ "modernc.org/sqlite"
 
 	"taskflow/internal/model"
@@ -30,8 +28,13 @@ type Store struct {
 }
 
 // DataDir 返回存储 SQLite 数据库的数据目录路径。
+// 若无法获取用户主目录，记录 warning 并回退到当前目录。
 func DataDir() string {
-	home, _ := os.UserHomeDir()
+	home, err := os.UserHomeDir()
+	if err != nil {
+		slog.Warn("无法获取用户主目录，回退到当前目录", "error", err)
+		home = "."
+	}
 	return filepath.Join(home, ".astraxis", "taskflow", "data")
 }
 
@@ -250,78 +253,4 @@ func (s *Store) migrate() error {
 	}
 
 	return nil
-}
-
-// --- Cron 调度辅助函数 ---
-
-// nextCronDate 计算给定 cron 规则在 afterDate 之后的下一个执行日期。
-func nextCronDate(rule, afterDate string) string {
-	if afterDate == "" {
-		afterDate = model.TodayStr()
-	}
-
-	t, err := time.Parse("2006-01-02", afterDate)
-	if err != nil {
-		return ""
-	}
-
-	if rule == "monthly:last" {
-		return nextMonthlyLast(t)
-	}
-
-	cronExpr := calendarRuleToCron(rule)
-	if cronExpr == "" {
-		return ""
-	}
-
-	parser := cron.NewParser(cron.Minute | cron.Hour | cron.Dom | cron.Month | cron.Dow)
-	schedule, err := parser.Parse(cronExpr)
-	if err != nil {
-		return ""
-	}
-
-	next := schedule.Next(t)
-	return next.Format("2006-01-02")
-}
-
-// calendarRuleToCron 将预设日历规则转换为标准 cron 表达式。
-func calendarRuleToCron(rule string) string {
-	presets := map[string]string{
-		"daily":         "0 0 * * *",
-		"weekdays":      "0 0 * * 1-5",
-		"weekends":      "0 0 * * 0,6",
-		"mon":           "0 0 * * 1",
-		"tue":           "0 0 * * 2",
-		"wed":           "0 0 * * 3",
-		"thu":           "0 0 * * 4",
-		"fri":           "0 0 * * 5",
-		"sat":           "0 0 * * 6",
-		"sun":           "0 0 * * 0",
-		"monthly:first": "0 0 1 * *",
-		"monthly:15":    "0 0 15 * *",
-		"quarterly":     "0 0 1 1,4,7,10 *",
-		"yearly":        "0 0 1 1 *",
-		"biweekly":      "0 0 1,15 * *",
-	}
-
-	if v, ok := presets[rule]; ok {
-		return v
-	}
-
-	if _, err := cron.ParseStandard(rule); err == nil {
-		return rule
-	}
-
-	return ""
-}
-
-// nextMonthlyLast 查找给定日期之后的下一个每月最后一天。
-func nextMonthlyLast(after time.Time) string {
-	year, month, _ := after.Date()
-	lastDay := time.Date(year, month+1, 0, 0, 0, 0, 0, time.Local)
-	if lastDay.After(after) {
-		return lastDay.Format("2006-01-02")
-	}
-	lastDay = time.Date(year, month+2, 0, 0, 0, 0, 0, time.Local)
-	return lastDay.Format("2006-01-02")
 }

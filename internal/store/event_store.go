@@ -39,6 +39,19 @@ func scanEvent(row interface{ Scan(dest ...any) error }) (*model.Event, error) {
 
 const eventColumns = `id, name, description, category, type, plan_start_date, deadline, original_deadline, delay_count, delay_log, calendar_rule, status, conclusion_notes, jump_targets, jump_reason, linked_paths, note, important, urgent, default_reminder, is_deleted, deleted_at, created_at, updated_at`
 
+// isValidColumnName 校验 SQL 列名仅含小写字母和下划线，防止注入。
+func isValidColumnName(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, c := range s {
+		if !((c >= 'a' && c <= 'z') || c == '_') {
+			return false
+		}
+	}
+	return true
+}
+
 // CreateEvent 创建新事件并可选关联标签。
 func (s *Store) CreateEvent(e *model.Event, tagIDs []int, operator string) (*model.Event, *model.AppError) {
 	if strings.TrimSpace(e.Name) == "" {
@@ -231,6 +244,9 @@ func (s *Store) UpdateEvent(id int64, patch map[string]any, operator string) *mo
 	setClauses := []string{}
 	args := []any{}
 	for k, v := range patch {
+		if !isValidColumnName(k) {
+			return model.ValidationErrorf("无效的字段名: %s", k)
+		}
 		if !allowed[k] {
 			return model.ValidationErrorf("字段 %s 不可直接修改，请使用专用命令", k)
 		}
@@ -275,7 +291,7 @@ func getKeys(m map[string]any) []string {
 	return keys
 }
 
-// DeleteEvent 软删除事件及其所有关联阶段。
+// DeleteEvent 软删除事件及其所有关联阶段（事务保护）。
 func (s *Store) DeleteEvent(id int64, operator string) *model.AppError {
 	e, appErr := s.GetEvent(id)
 	if appErr != nil {
@@ -294,11 +310,21 @@ func (s *Store) DeleteEvent(id int64, operator string) *model.AppError {
 	}
 
 	now := model.NowStr()
-	if _, err := s.db.Exec("UPDATE events SET is_deleted=1, deleted_at=?, updated_at=? WHERE id=?", now, now, id); err != nil {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return &model.AppError{Code: model.ErrInternal, Message: fmt.Sprintf("开始事务失败: %v", err)}
+	}
+	defer tx.Rollback()
+
+	if _, err := tx.Exec("UPDATE events SET is_deleted=1, deleted_at=?, updated_at=? WHERE id=?", now, now, id); err != nil {
 		return &model.AppError{Code: model.ErrInternal, Message: fmt.Sprintf("删除事件失败: %v", err)}
 	}
-	if _, err := s.db.Exec("UPDATE stages SET is_deleted=1, deleted_at=?, updated_at=? WHERE event_id=? AND is_deleted=0", now, now, id); err != nil {
+	if _, err := tx.Exec("UPDATE stages SET is_deleted=1, deleted_at=?, updated_at=? WHERE event_id=? AND is_deleted=0", now, now, id); err != nil {
 		return &model.AppError{Code: model.ErrInternal, Message: fmt.Sprintf("删除关联阶段失败: %v", err)}
+	}
+
+	if err := tx.Commit(); err != nil {
+		return &model.AppError{Code: model.ErrInternal, Message: fmt.Sprintf("提交事务失败: %v", err)}
 	}
 
 	s.LogActivity("delete", "event", fmt.Sprintf("%d", id), fmt.Sprintf("删除事件: %s", e.Name), operator)
@@ -366,19 +392,17 @@ func (s *Store) AbandonEvent(id int64, conclusion, operator string) *model.AppEr
 	if appErr != nil {
 		return appErr
 	}
-	if model.IsTerminal(e.Status) {
-		return model.Conflictf("事件已进入终态 %s，无法变更", e.Status)
+	if !model.CanTransition(e.Status, model.StatusAbandoned) {
+		return model.Conflictf("事件无法从 %s 转换为 abandoned", e.Status)
 	}
-	if e.Status == model.StatusPending || e.Status == model.StatusActive || e.Status == model.StatusPaused || e.Status == model.StatusAwaitingCompletion {
-		now := model.NowStr()
-		_, err := s.db.Exec("UPDATE events SET status=?, conclusion_notes=?, updated_at=? WHERE id=?", model.StatusAbandoned, conclusion, now, id)
-		if err != nil {
-			return &model.AppError{Code: model.ErrInternal, Message: fmt.Sprintf("放弃事件失败: %v", err)}
-		}
-		s.LogActivity("status_change", "event", fmt.Sprintf("%d", id), fmt.Sprintf("%s → abandoned", e.Status), operator)
-		return nil
+
+	now := model.NowStr()
+	_, err := s.db.Exec("UPDATE events SET status=?, conclusion_notes=?, updated_at=? WHERE id=?", model.StatusAbandoned, conclusion, now, id)
+	if err != nil {
+		return &model.AppError{Code: model.ErrInternal, Message: fmt.Sprintf("放弃事件失败: %v", err)}
 	}
-	return model.Conflictf("事件无法从 %s 转换为 abandoned", e.Status)
+	s.LogActivity("status_change", "event", fmt.Sprintf("%d", id), fmt.Sprintf("%s → abandoned", e.Status), operator)
+	return nil
 }
 
 // ReopenEvent 将 awaiting_completion 状态的事件重新开放为 active。
@@ -414,7 +438,7 @@ func (s *Store) ReopenEvent(id int64, newDeadline, operator string) *model.AppEr
 	return nil
 }
 
-// ExtendDeadline 延长事件截止日期，需要提供延期原因。
+// ExtendDeadline 延长事件截止日期，需要提供延期原因（事务保护）。
 func (s *Store) ExtendDeadline(id int64, newDeadline, reason, operator string) *model.AppError {
 	if reason == "" {
 		return model.ValidationErrorf("延期说明不能为空")
@@ -435,14 +459,20 @@ func (s *Store) ExtendDeadline(id int64, newDeadline, reason, operator string) *
 	}
 	newLog += logEntry
 
+	tx, err := s.db.Begin()
+	if err != nil {
+		return &model.AppError{Code: model.ErrInternal, Message: fmt.Sprintf("开始事务失败: %v", err)}
+	}
+	defer tx.Rollback()
+
 	if e.DelayCount == 0 {
-		_, err := s.db.Exec("UPDATE events SET deadline=?, original_deadline=?, delay_count=delay_count+1, delay_log=?, updated_at=? WHERE id=?",
+		_, err := tx.Exec("UPDATE events SET deadline=?, original_deadline=?, delay_count=delay_count+1, delay_log=?, updated_at=? WHERE id=?",
 			newDeadline, e.Deadline, newLog, now, id)
 		if err != nil {
 			return &model.AppError{Code: model.ErrInternal, Message: fmt.Sprintf("延期失败: %v", err)}
 		}
 	} else {
-		_, err := s.db.Exec("UPDATE events SET deadline=?, delay_count=delay_count+1, delay_log=?, updated_at=? WHERE id=?",
+		_, err := tx.Exec("UPDATE events SET deadline=?, delay_count=delay_count+1, delay_log=?, updated_at=? WHERE id=?",
 			newDeadline, newLog, now, id)
 		if err != nil {
 			return &model.AppError{Code: model.ErrInternal, Message: fmt.Sprintf("延期失败: %v", err)}
@@ -450,7 +480,11 @@ func (s *Store) ExtendDeadline(id int64, newDeadline, reason, operator string) *
 	}
 
 	if e.Status == model.StatusAwaitingCompletion {
-		s.db.Exec("UPDATE events SET status=?, updated_at=? WHERE id=?", model.StatusActive, now, id)
+		tx.Exec("UPDATE events SET status=?, updated_at=? WHERE id=?", model.StatusActive, now, id)
+	}
+
+	if err := tx.Commit(); err != nil {
+		return &model.AppError{Code: model.ErrInternal, Message: fmt.Sprintf("提交事务失败: %v", err)}
 	}
 
 	s.LogActivity("deadline_extend", "event", fmt.Sprintf("%d", id), fmt.Sprintf("deadline: %s → %s, 原因: %s", e.Deadline, newDeadline, reason), operator)
@@ -560,7 +594,9 @@ func (s *Store) LinkEvent(id int64, paths []string, action, operator string) *mo
 
 	newJSON := model.ToJSONString(existing)
 	now := model.NowStr()
-	s.db.Exec("UPDATE events SET linked_paths=?, updated_at=? WHERE id=?", newJSON, now, id)
+	if _, err := s.db.Exec("UPDATE events SET linked_paths=?, updated_at=? WHERE id=?", newJSON, now, id); err != nil {
+		return &model.AppError{Code: model.ErrInternal, Message: fmt.Sprintf("更新关联路径失败: %v", err)}
+	}
 	s.LogActivity("update", "event", fmt.Sprintf("%d", id), "更新关联路径", operator)
 	return nil
 }

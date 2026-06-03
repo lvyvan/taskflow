@@ -95,7 +95,6 @@ func TestFormatLogEntry(t *testing.T) {
 	}
 }
 
-
 func TestParseDuration(t *testing.T) {
 	tests := []struct {
 		input string

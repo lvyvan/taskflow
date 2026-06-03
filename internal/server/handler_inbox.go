@@ -31,7 +31,11 @@ func (s *Server) handleListInbox(w http.ResponseWriter, r *http.Request) {
 
 // handleGetInbox 响应 GET /api/inbox/{id}，返回指定站内信消息的完整详情。
 func (s *Server) handleGetInbox(w http.ResponseWriter, r *http.Request) {
-	id, _ := s.getID(r)
+	id, err := s.getID(r)
+	if err != nil {
+		s.writeJSON(w, 400, apiError(400, "无效的ID"))
+		return
+	}
 	item, appErr := s.store.GetInbox(id)
 	if appErr != nil {
 		s.writeJSON(w, int(appErr.Code), apiError(int(appErr.Code), appErr.Message))
@@ -42,7 +46,11 @@ func (s *Server) handleGetInbox(w http.ResponseWriter, r *http.Request) {
 
 // handleReadInbox 响应 PATCH /api/inbox/{id}/read，将指定站内信消息标记为已读。
 func (s *Server) handleReadInbox(w http.ResponseWriter, r *http.Request) {
-	id, _ := s.getID(r)
+	id, err := s.getID(r)
+	if err != nil {
+		s.writeJSON(w, 400, apiError(400, "无效的ID"))
+		return
+	}
 	appErr := s.store.ReadInbox(id)
 	if appErr != nil {
 		s.writeJSON(w, int(appErr.Code), apiError(int(appErr.Code), appErr.Message))
@@ -59,7 +67,11 @@ func (s *Server) handleReadAllInbox(w http.ResponseWriter, r *http.Request) {
 
 // handleClearInbox 响应 DELETE /api/inbox/{id}，永久移除指定站内信消息。
 func (s *Server) handleClearInbox(w http.ResponseWriter, r *http.Request) {
-	id, _ := s.getID(r)
+	id, err := s.getID(r)
+	if err != nil {
+		s.writeJSON(w, 400, apiError(400, "无效的ID"))
+		return
+	}
 	appErr := s.store.ClearInbox(id)
 	if appErr != nil {
 		s.writeJSON(w, int(appErr.Code), apiError(int(appErr.Code), appErr.Message))

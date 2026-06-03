@@ -4,13 +4,13 @@
 package client
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
-	"strings"
 	"time"
 
 	"taskflow/internal/config"
@@ -29,8 +29,11 @@ type APIResponse struct {
 
 // APIClient 负责与 TaskFlow 守护进程通信。
 // 内部维护 UDS socket 路径和 TCP 回退地址。
+// udsClient 和 tcpClient 在 NewAPIClient 中一次性创建并缓存，
+// 避免每次请求重建 Transport 的开销。
 type APIClient struct {
-	httpClient *http.Client
+	udsClient  *http.Client // UDS 传输客户端（缓存，复用连接）
+	tcpClient  *http.Client // TCP 回退客户端（缓存）
 	socketPath string
 	baseURL    string // 用于 UDS 请求的占位符 URL，始终为 "http://localhost"
 	host       string // TCP 回退用的主机地址
@@ -57,7 +60,15 @@ func NewAPIClient(cfg *config.Config) *APIClient {
 	}
 
 	return &APIClient{
-		httpClient: &http.Client{Timeout: 10 * time.Second},
+		udsClient: &http.Client{
+			Timeout: 10 * time.Second,
+			Transport: &http.Transport{
+				DialContext: func(_ context.Context, _, _ string) (net.Conn, error) {
+					return net.DialTimeout("unix", config.ExpandPath(sockPath), sockTimeout)
+				},
+			},
+		},
+		tcpClient:  &http.Client{Timeout: 10 * time.Second},
 		socketPath: config.ExpandPath(sockPath),
 		baseURL:    "http://localhost",
 		host:       host,
@@ -68,41 +79,38 @@ func NewAPIClient(cfg *config.Config) *APIClient {
 // doRequest 是核心请求方法。先尝试 UDS 传输；失败后回退到 TCP。
 // UDS 请求使用 baseURL（主机名无关紧要，由自定义 Transport 路由到 socket 文件）。
 // TCP 回退使用 host:port 拼接的完整 URL，默认 httpTransport 连接。
+// body 序列化为 []byte 缓存，确保 UDS 失败后 TCP 重试仍能发送完整请求体。
 func (c *APIClient) doRequest(method, path string, body any) (*APIResponse, error) {
-	var reader io.Reader
+	var bodyBytes []byte
 	if body != nil {
 		data, err := json.Marshal(body)
 		if err != nil {
 			return nil, fmt.Errorf("序列化请求体失败: %w", err)
 		}
-		reader = strings.NewReader(string(data))
+		bodyBytes = data
 	}
 
-	req, err := http.NewRequest(method, c.baseURL+path, reader)
+	// UDS 优先：每次创建新 request，body 可重复读取
+	udsReq, err := http.NewRequest(method, c.baseURL+path, bytes.NewReader(bodyBytes))
 	if err != nil {
 		return nil, err
 	}
 	if body != nil {
-		req.Header.Set("Content-Type", "application/json")
+		udsReq.Header.Set("Content-Type", "application/json")
 	}
 
-	// UDS 优先
-	udsClient := &http.Client{
-		Timeout: 10 * time.Second,
-		Transport: &http.Transport{
-			DialContext: func(_ context.Context, _, _ string) (net.Conn, error) {
-				return net.DialTimeout("unix", c.socketPath, sockTimeout)
-			},
-		},
-	}
-
-	resp, err := udsClient.Do(req)
+	resp, err := c.udsClient.Do(udsReq)
 	if err != nil {
-		// TCP 回退：使用 host:port 拼接完整 URL
-		tcpClient := &http.Client{Timeout: 10 * time.Second}
-		req.URL.Scheme = "http"
-		req.URL.Host = fmt.Sprintf("%s:%d", c.host, c.port)
-		resp, err = tcpClient.Do(req)
+		// TCP 回退：创建新 request（UDS 的 body 已被消费）
+		tcpURL := fmt.Sprintf("http://%s:%d%s", c.host, c.port, path)
+		tcpReq, err := http.NewRequest(method, tcpURL, bytes.NewReader(bodyBytes))
+		if err != nil {
+			return nil, err
+		}
+		if body != nil {
+			tcpReq.Header.Set("Content-Type", "application/json")
+		}
+		resp, err = c.tcpClient.Do(tcpReq)
 		if err != nil {
 			return nil, fmt.Errorf("连接守护进程失败: %w", err)
 		}
@@ -138,23 +146,13 @@ func (c *APIClient) Delete(path string) (*APIResponse, error) {
 
 // RawGet 获取原始响应字节（用于导出端点），超时时间为 30 秒。
 // 与 doRequest 不同，不解析 JSON，直接返回原始 body。
-// 同样采用 UDS 优先 + TCP 回退策略。
+// 同样采用 UDS 优先 + TCP 回退策略。使用缓存的客户端。
 func (c *APIClient) RawGet(path string) ([]byte, error) {
-	udsClient := &http.Client{
-		Timeout: 30 * time.Second,
-		Transport: &http.Transport{
-			DialContext: func(_ context.Context, _, _ string) (net.Conn, error) {
-				return net.DialTimeout("unix", c.socketPath, sockTimeout)
-			},
-		},
-	}
-
-	resp, err := udsClient.Get(c.baseURL + path)
+	resp, err := c.udsClient.Get(c.baseURL + path)
 	if err != nil {
 		// TCP 回退
-		tcpClient := &http.Client{Timeout: 30 * time.Second}
 		tcpURL := fmt.Sprintf("http://%s:%d%s", c.host, c.port, path)
-		resp, err = tcpClient.Get(tcpURL)
+		resp, err = c.tcpClient.Get(tcpURL)
 		if err != nil {
 			return nil, fmt.Errorf("连接守护进程失败: %w", err)
 		}

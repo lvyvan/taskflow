@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	"taskflow/internal/cronutil"
 	"taskflow/internal/model"
 )
 
@@ -134,6 +135,9 @@ func (s *Store) UpdateStage(id int64, patch map[string]any, operator string) *mo
 	setClauses := []string{}
 	args := []any{}
 	for k, v := range patch {
+		if !isValidColumnName(k) {
+			return model.ValidationErrorf("无效的字段名: %s", k)
+		}
 		if !allowed[k] {
 			return model.ValidationErrorf("字段 %s 不可直接修改", k)
 		}
@@ -162,7 +166,9 @@ func (s *Store) DeleteStage(id int64, operator string) *model.AppError {
 		return appErr
 	}
 	now := model.NowStr()
-	s.db.Exec("UPDATE stages SET is_deleted=1, deleted_at=?, updated_at=? WHERE id=?", now, now, id)
+	if _, err := s.db.Exec("UPDATE stages SET is_deleted=1, deleted_at=?, updated_at=? WHERE id=?", now, now, id); err != nil {
+		return &model.AppError{Code: model.ErrInternal, Message: fmt.Sprintf("删除阶段失败: %v", err)}
+	}
 	s.LogActivity("delete", "stage", fmt.Sprintf("%d", id), fmt.Sprintf("删除阶段: %s", st.Name), operator)
 	return nil
 }
@@ -177,7 +183,9 @@ func (s *Store) ActivateStage(id int64, operator string) *model.AppError {
 		return model.Conflictf("阶段只能从 pending 状态激活，当前状态: %s", st.Status)
 	}
 	now := model.NowStr()
-	s.db.Exec("UPDATE stages SET status=?, updated_at=? WHERE id=?", model.StageActive, now, id)
+	if _, err := s.db.Exec("UPDATE stages SET status=?, updated_at=? WHERE id=?", model.StageActive, now, id); err != nil {
+		return &model.AppError{Code: model.ErrInternal, Message: fmt.Sprintf("激活阶段失败: %v", err)}
+	}
 	s.LogActivity("status_change", "stage", fmt.Sprintf("%d", id), "pending → active", operator)
 	return nil
 }
@@ -196,7 +204,9 @@ func (s *Store) CompleteStage(id int64, conclusion, operator string) *model.AppE
 	}
 
 	now := model.NowStr()
-	s.db.Exec("UPDATE stages SET status=?, conclusion_notes=?, updated_at=? WHERE id=?", model.StageCompleted, conclusion, now, id)
+	if _, err := s.db.Exec("UPDATE stages SET status=?, conclusion_notes=?, updated_at=? WHERE id=?", model.StageCompleted, conclusion, now, id); err != nil {
+		return &model.AppError{Code: model.ErrInternal, Message: fmt.Sprintf("完成阶段失败: %v", err)}
+	}
 	s.LogActivity("status_change", "stage", fmt.Sprintf("%d", id), fmt.Sprintf("%s → completed", st.Status), operator)
 
 	s.checkEventProgress(st.EventID, operator)
@@ -218,7 +228,9 @@ func (s *Store) SkipStage(id int64, conclusion, operator string) *model.AppError
 	}
 
 	now := model.NowStr()
-	s.db.Exec("UPDATE stages SET status=?, conclusion_notes=?, updated_at=? WHERE id=?", model.StageSkipped, conclusion, now, id)
+	if _, err := s.db.Exec("UPDATE stages SET status=?, conclusion_notes=?, updated_at=? WHERE id=?", model.StageSkipped, conclusion, now, id); err != nil {
+		return &model.AppError{Code: model.ErrInternal, Message: fmt.Sprintf("跳过阶段失败: %v", err)}
+	}
 	s.LogActivity("status_change", "stage", fmt.Sprintf("%d", id), fmt.Sprintf("%s → skipped", st.Status), operator)
 
 	s.checkEventProgress(st.EventID, operator)
@@ -241,7 +253,9 @@ func (s *Store) AppendProgressLog(stageID int64, content, operator string) *mode
 	newLog += entry
 
 	now := model.NowStr()
-	s.db.Exec("UPDATE stages SET progress_log=?, updated_at=? WHERE id=?", newLog, now, stageID)
+	if _, err := s.db.Exec("UPDATE stages SET progress_log=?, updated_at=? WHERE id=?", newLog, now, stageID); err != nil {
+		return &model.AppError{Code: model.ErrInternal, Message: fmt.Sprintf("追加进展日志失败: %v", err)}
+	}
 	s.LogActivity("update", "stage", fmt.Sprintf("%d", stageID), "追加进展日志", operator)
 	return nil
 }
@@ -279,7 +293,7 @@ func (s *Store) tryGenerateNextStage(eventID int64, operator string) {
 	var lastPlanDate string
 	s.db.QueryRow("SELECT COALESCE(MAX(plan_date),'') FROM stages WHERE event_id=? AND is_deleted=0 AND status IN ('completed','skipped')", eventID).Scan(&lastPlanDate)
 
-	nextDate := nextCronDate(e.CalendarRule, lastPlanDate)
+	nextDate := cronutil.NextCronDate(e.CalendarRule, lastPlanDate)
 	if nextDate == "" || nextDate > e.Deadline {
 		return
 	}

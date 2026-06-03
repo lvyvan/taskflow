@@ -224,11 +224,18 @@ func (s *Server) handleEventReopen(w http.ResponseWriter, r *http.Request) {
 // handleEventComplete 响应 POST /api/events/{id}/complete，将事件标记为已完成。
 // 可选提供 conclusion_notes 记录结果或摘要。
 func (s *Server) handleEventComplete(w http.ResponseWriter, r *http.Request) {
-	id, _ := s.getID(r)
+	id, err := s.getID(r)
+	if err != nil {
+		s.writeJSON(w, 400, apiError(400, "无效的ID"))
+		return
+	}
 	var req struct {
 		ConclusionNotes string `json:"conclusion_notes"`
 	}
-	decodeJSON(r, &req)
+	if err := decodeJSON(r, &req); err != nil {
+		s.writeJSON(w, 400, apiError(400, "请求格式错误"))
+		return
+	}
 	appErr := s.store.CompleteEvent(id, req.ConclusionNotes, s.config.User.Name)
 	if appErr != nil {
 		s.writeJSON(w, int(appErr.Code), apiError(int(appErr.Code), appErr.Message))
@@ -240,11 +247,18 @@ func (s *Server) handleEventComplete(w http.ResponseWriter, r *http.Request) {
 // handleEventAbandon 响应 POST /api/events/{id}/abandon，将事件标记为已放弃。
 // 可选提供 conclusion_notes 记录放弃原因。
 func (s *Server) handleEventAbandon(w http.ResponseWriter, r *http.Request) {
-	id, _ := s.getID(r)
+	id, err := s.getID(r)
+	if err != nil {
+		s.writeJSON(w, 400, apiError(400, "无效的ID"))
+		return
+	}
 	var req struct {
 		ConclusionNotes string `json:"conclusion_notes"`
 	}
-	decodeJSON(r, &req)
+	if err := decodeJSON(r, &req); err != nil {
+		s.writeJSON(w, 400, apiError(400, "请求格式错误"))
+		return
+	}
 	appErr := s.store.AbandonEvent(id, req.ConclusionNotes, s.config.User.Name)
 	if appErr != nil {
 		s.writeJSON(w, int(appErr.Code), apiError(int(appErr.Code), appErr.Message))
@@ -256,12 +270,19 @@ func (s *Server) handleEventAbandon(w http.ResponseWriter, r *http.Request) {
 // handleEventExtend 响应 POST /api/events/{id}/extend，延长事件截止日期到新日期。
 // 延期原因为必填项，记录在活动日志中。
 func (s *Server) handleEventExtend(w http.ResponseWriter, r *http.Request) {
-	id, _ := s.getID(r)
+	id, err := s.getID(r)
+	if err != nil {
+		s.writeJSON(w, 400, apiError(400, "无效的ID"))
+		return
+	}
 	var req struct {
 		NewDeadline string `json:"new_deadline"`
 		Reason      string `json:"reason"`
 	}
-	decodeJSON(r, &req)
+	if err := decodeJSON(r, &req); err != nil {
+		s.writeJSON(w, 400, apiError(400, "请求格式错误"))
+		return
+	}
 	appErr := s.store.ExtendDeadline(id, req.NewDeadline, req.Reason, s.config.User.Name)
 	if appErr != nil {
 		s.writeJSON(w, int(appErr.Code), apiError(int(appErr.Code), appErr.Message))
@@ -274,13 +295,20 @@ func (s *Server) handleEventExtend(w http.ResponseWriter, r *http.Request) {
 // 并可选创建新的目标事件。target_ids 字段指定要关联的现有事件，
 // 也可创建新事件。记录原因和可选的 conclusion_notes。
 func (s *Server) handleEventJump(w http.ResponseWriter, r *http.Request) {
-	id, _ := s.getID(r)
+	id, err := s.getID(r)
+	if err != nil {
+		s.writeJSON(w, 400, apiError(400, "无效的ID"))
+		return
+	}
 	var req struct {
 		TargetIDs       []int64 `json:"target_ids"`
 		Reason          string  `json:"reason"`
 		ConclusionNotes string  `json:"conclusion_notes"`
 	}
-	decodeJSON(r, &req)
+	if err := decodeJSON(r, &req); err != nil {
+		s.writeJSON(w, 400, apiError(400, "请求格式错误"))
+		return
+	}
 	appErr := s.store.JumpEvent(id, req.TargetIDs, req.Reason, req.ConclusionNotes, s.config.User.Name)
 	if appErr != nil {
 		s.writeJSON(w, int(appErr.Code), apiError(int(appErr.Code), appErr.Message))
@@ -293,12 +321,19 @@ func (s *Server) handleEventJump(w http.ResponseWriter, r *http.Request) {
 // 与事件关联的文件/目录路径。action 字段控制操作
 // （默认 "add"，或 "remove"）。paths 为要关联或解除关联的文件系统路径。
 func (s *Server) handleEventLinks(w http.ResponseWriter, r *http.Request) {
-	id, _ := s.getID(r)
+	id, err := s.getID(r)
+	if err != nil {
+		s.writeJSON(w, 400, apiError(400, "无效的ID"))
+		return
+	}
 	var req struct {
 		Paths  []string `json:"paths"`
 		Action string   `json:"action"`
 	}
-	decodeJSON(r, &req)
+	if err := decodeJSON(r, &req); err != nil {
+		s.writeJSON(w, 400, apiError(400, "请求格式错误"))
+		return
+	}
 	if req.Action == "" {
 		req.Action = "add"
 	}

@@ -31,8 +31,16 @@ func (s *Server) handleUpdateConfig(w http.ResponseWriter, r *http.Request) {
 		v := fmt.Sprintf("%v", val)
 		switch key {
 		case "user.name":
+			if strings.TrimSpace(v) == "" {
+				s.writeJSON(w, 400, apiError(400, "用户名不能为空"))
+				return
+			}
 			s.config.User.Name = v
 		case "daemon.log_level":
+			if v != "debug" && v != "info" && v != "warn" && v != "error" {
+				s.writeJSON(w, 400, apiError(400, "无效的日志级别，可选值: debug, info, warn, error"))
+				return
+			}
 			s.config.Daemon.LogLevel = v
 		case "daemon.http_port":
 			if port, err := strconv.Atoi(v); err == nil {

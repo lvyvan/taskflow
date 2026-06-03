@@ -135,7 +135,9 @@ func (s *Store) DeleteTag(id int64, operator string) *model.AppError {
 		return appErr
 	}
 	now := model.NowStr()
-	s.db.Exec("UPDATE tags SET is_deleted=1, deleted_at=? WHERE id=?", now, id)
+	if _, err := s.db.Exec("UPDATE tags SET is_deleted=1, deleted_at=? WHERE id=?", now, id); err != nil {
+		return &model.AppError{Code: model.ErrInternal, Message: fmt.Sprintf("删除标签失败: %v", err)}
+	}
 	s.LogActivity("delete", "tag", fmt.Sprintf("%d", id), fmt.Sprintf("删除标签: %s", t.Name), operator)
 	return nil
 }

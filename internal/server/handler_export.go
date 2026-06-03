@@ -17,7 +17,11 @@ var statusOrder = []string{"pending", "active", "paused", "awaiting_completion",
 // 导出单个事件（json、csv 或默认 markdown）。
 // 响应包含 Content-Disposition 头用于文件下载。
 func (s *Server) handleExportEvent(w http.ResponseWriter, r *http.Request) {
-	id, _ := s.getID(r)
+	id, err := s.getID(r)
+	if err != nil {
+		s.writeJSON(w, 400, apiError(400, "无效的ID"))
+		return
+	}
 	format := r.URL.Query().Get("format")
 	e, appErr := s.store.GetEvent(id)
 	if appErr != nil {
@@ -73,7 +77,11 @@ func (s *Server) handleExportEvents(w http.ResponseWriter, r *http.Request) {
 // 支持 json、csv 和 markdown 格式。
 func (s *Server) handleExportStages(w http.ResponseWriter, r *http.Request) {
 	eventIDStr := r.PathValue("event_id")
-	eventID, _ := strconv.ParseInt(eventIDStr, 10, 64)
+	eventID, err := strconv.ParseInt(eventIDStr, 10, 64)
+	if err != nil {
+		s.writeJSON(w, 400, apiError(400, "无效的事件ID"))
+		return
+	}
 	format := r.URL.Query().Get("format")
 	stages, _ := s.store.ListStages(eventID)
 
